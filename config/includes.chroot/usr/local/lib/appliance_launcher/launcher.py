@@ -12,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from xml.etree import ElementTree as ET
 
@@ -24,6 +25,7 @@ PINNED = Path("/var/lib/libvirt/images/portable-appliance")
 SYS = Path("/sys/class/block")
 VIRSH = ("virsh", "-c", "qemu:///system")
 WINDOWS_CHECK = "In Windows, run chkdsk X: /f using the appliance drive's letter, then safely eject it."
+NTFS_REPAIR = Path(__file__).with_name("ntfs-repair")
 
 
 class AppliancePaths:
@@ -90,38 +92,97 @@ def partitions():
             yield candidate
 
 
-def ntfs_flags(device, fd):
-    # ntfsinfo always opens read-only. --force lets it report a scheduled check.
-    result = subprocess.run(["ntfsinfo", "--force", "-m", device], pass_fds=(fd,),
-                            capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
-    flags = re.search(r"^\s*Volume Flags:\s*0x([0-9a-fA-F]+)\b", result.stdout, re.M)
-    require(result.returncode == 0 and flags, WINDOWS_CHECK)
-    return int(flags[1], 16)
+def inspect_ntfs(device, fd):
+    result = subprocess.run([NTFS_REPAIR, "--inspect", device], pass_fds=(fd,), stdout=subprocess.PIPE, text=True)
+    state = re.fullmatch(r"([0-9a-f]{4}) (strict|replay)\n", result.stdout)
+    require(result.returncode == 0 and state, WINDOWS_CHECK)
+    return int(state[1], 16), state[2] == "replay"
+
+
+def sync_ntfs_journal(device, fd, *, preview):
+    options = ["--no-action", "--sync"] if preview else ["--sync"]
+    # Some unsupported operations produce a diagnostic even if the tool exits
+    # successfully. Check the whole simulation before allowing real writes.
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as log:
+        result = subprocess.run(["ntfsrecover", *options, device], pass_fds=(fd,), stdout=log,
+                                stderr=subprocess.STDOUT, env={**os.environ, "LC_ALL": "C"})
+        log.seek(0)
+        warned = False
+        for line in log:
+            print(line, end="", file=sys.stderr)
+            if line.startswith("**"):
+                warned = True
+    require(result.returncode == 0 and not warned, "NTFS journal recovery stopped. " + WINDOWS_CHECK)
 
 
 def prepare_ntfs(part, device, fd):
-    flags = ntfs_flags(device, fd)
-    if flags == 0:
+    flags, replay = inspect_ntfs(device, fd)
+    require(flags in (0, 1, 0x0080, 0x0081), f"NTFS volume flags: 0x{flags:04x}. {WINDOWS_CHECK}")
+    dirty = bool(flags & 1)
+    if not dirty and not replay:
         return
-    require(flags == 1, WINDOWS_CHECK)
-    report("The NTFS appliance drive is marked dirty. Checking it. Keep the drive connected.")
+
+    def check_attachment():
+        require(usb_partition(SYS / Path(part["device"]).name) == part and part["number"] not in mounted().values(),
+                "The appliance drive changed during its filesystem check.")
+
+    if replay:
+        report("Checking the NTFS journal after an unclean disconnect. Keep the drive connected.")
+        sync_ntfs_journal(device, fd, preview=True)
+        check_attachment()
+        # Keep a check pending on the USB itself across interruption or reboot,
+        # including when Windows left only its journal open.
+        require(subprocess.run([NTFS_REPAIR, "--begin-replay", device], pass_fds=(fd,)).returncode == 0,
+                "Could not prepare the NTFS journal for recovery. " + WINDOWS_CHECK)
+        report("Replaying the NTFS journal to recover interrupted filesystem updates...")
+        sync_ntfs_journal(device, fd, preview=False)
+        require(inspect_ntfs(device, fd) == (flags | 1, False),
+                "NTFS journal recovery could not be verified. " + WINDOWS_CHECK)
+        report("Journal replay finished. Checking the NTFS filesystem...")
+    else:
+        report("The NTFS appliance drive is marked dirty. Checking it. Keep the drive connected.")
     # Information mode walks the MFT and checks cluster allocation against the
     # bitmap. --force admits the dirty flag for this read-only check only.
     check = subprocess.run(["ntfsresize", "--info", "--no-action", "--force", "--no-progress-bar", device],
                            pass_fds=(fd,), stdout=subprocess.DEVNULL)
     require(check.returncode == 0, WINDOWS_CHECK)
-    require(usb_partition(SYS / Path(part["device"]).name) == part and part["number"] not in mounted().values(),
-            "The appliance drive changed during its filesystem check.")
-    helper = Path(__file__).with_name("ntfs-repair")
-    result = subprocess.run([helper, device], pass_fds=(fd,), capture_output=True, text=True)
+    check_attachment()
+    result = subprocess.run([NTFS_REPAIR, device], pass_fds=(fd,), capture_output=True, text=True)
     if result.stdout.strip():
         report(result.stdout.strip())
     if result.returncode:
         if result.stderr:
             print(result.stderr.rstrip(), file=sys.stderr, flush=True)
         raise ValueError("NTFS recovery stopped. If Windows was hibernated, resume it first. " + WINDOWS_CHECK)
-    require(ntfs_flags(device, fd) == 0, WINDOWS_CHECK)
+    require(inspect_ntfs(device, fd) == (flags & ~1, False), WINDOWS_CHECK)
     report("NTFS check finished. The dirty flag was cleared.")
+
+
+def mount_ntfs_writable(device, volume, options, fd):
+    # ntfs-3g can exit successfully after falling back to read-only. Keep its
+    # startup diagnostics without tying a pipe's lifetime to the FUSE daemon.
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as log:
+        result = subprocess.run(["ntfs-3g", "-o", options, device, str(volume)], stderr=log,
+                                pass_fds=(fd,), env={**os.environ, "LC_ALL": "C"})
+        log.seek(0)
+        detail = log.read(4096).strip()
+    if detail:
+        print(detail, file=sys.stderr, flush=True)
+    if any(reason in detail for reason in ("Windows is hibernated", "Hibernated non-system partition")):
+        message = ("NTFS detected Windows hibernation. Resume the Windows session that last used this drive, "
+                   "then safely eject it or fully shut down Windows.")
+    elif "Metadata kept in Windows cache" in detail:
+        message = ("NTFS reports metadata cached by Windows. Reconnect the drive to the Windows PC that last "
+                   "used it. Safely eject the drive and wait for confirmation before retrying.")
+    else:
+        # After the specific error the driver appends generic hibernation
+        # advice even for a damaged journal. Keep the original reason.
+        specific = detail.partition("Falling back to read-only mount because")[0].strip()
+        reason = " ".join(specific.split())[:320].rstrip(".") or "The driver gave no further detail"
+        message = f"NTFS refused write access. {reason}. Check the drive in Windows before retrying."
+    if result.returncode:
+        raise ValueError(message)
+    return message
 
 
 def mount_volume(part, volume, readonly):
@@ -134,6 +195,10 @@ def mount_volume(part, volume, readonly):
                 part["number"] and usb_partition(SYS / Path(part["device"]).name) == part, "USB device changed")
         device = f"/proc/self/fd/{fd}"
         flags = "nodev,nosuid,noexec"
+        if not readonly:
+            require((SYS / Path(part["device"]).name / "ro").read_text().strip() == "0",
+                    "The drive reports it is write-protected. Check the drive or adapter for a write-protect switch.")
+        mode_error = f'{part["filesystem"]} did not mount in the requested {"read-only" if readonly else "writable"} mode.'
         if part["filesystem"] == "ntfs":
             if not readonly:
                 prepare_ntfs(part, device, fd)
@@ -141,13 +206,10 @@ def mount_volume(part, volume, readonly):
             # Use host ownership even when the drive carries its own NTFS user mapping.
             options = (f"{'ro' if readonly else 'rw'},{flags},norecover,usermapping=/dev/null,"
                        f"uid={qemu.pw_uid},gid={qemu.pw_gid},fmask=0177,dmask=0077,posix_nlink,streams_interface=none")
-            try:
+            if readonly:
                 run("ntfs-3g", "-o", options, device, str(volume), pass_fds=(fd,))
-            except subprocess.CalledProcessError:
-                if readonly:
-                    raise
-                raise ValueError("NTFS refused write access. If Windows was hibernated, resume it first. " +
-                                 WINDOWS_CHECK) from None
+            else:
+                mode_error = mount_ntfs_writable(device, volume, options, fd)
         else:
             access = "ro,noload" if readonly else "rw"
             # The kernel retains this source name in /proc/mounts. A source
@@ -161,8 +223,7 @@ def mount_volume(part, volume, readonly):
         try:
             require(mounted().get(str(volume)) == part["number"]
                     and usb_partition(SYS / Path(part["device"]).name) == part, "unexpected mounted device")
-            require(bool(os.statvfs(volume).f_flag & os.ST_RDONLY) == readonly,
-                    "volume could not be mounted in the requested mode; cleanly shut down Windows and safely eject it")
+            require(bool(os.statvfs(volume).f_flag & os.ST_RDONLY) == readonly, mode_error)
         except BaseException:
             run("umount", str(volume))
             raise

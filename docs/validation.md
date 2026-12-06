@@ -1,5 +1,37 @@
 # Development image validation
 
+## Windows NTFS journal replay
+
+The unsigned `ntfs-journal-replay-20261206` ISO has SHA-256 `15f65543768ed99776fcbf06ab5d2918d9e9583560ac2643290e985c50c153fe`. The test used a disposable virtual USB formatted by Windows PE. It contained a launcher XML, a compressed bootable test VMDK, a canary file and a directory of numbered files. Interrupting Windows during file creation left an open version 1.1 NTFS journal with volume flags `0x0080`. The previous ISO rejected a copy of this drive, reported `The disk contains an unclean file system (0, 0)`, and left its contents byte-identical.
+
+Starting with the same USB contents, the new ISO previewed and replayed 4,579 journal actions, passed the allocation check and mounted the drive read-write. Replay restored `activity/new117.txt` with the expected contents. The XML and canary survived. On unattended BIOS and UEFI boots the guest displayed its QR on the launcher monitor and its sector write persisted in the compressed VMDK. A second launch skipped replay. A copy with the recovery dirty marker already set (`0x0081`) also completed and retained the Windows short filename setting (`0x0080`).
+
+When transaction records were damaged, the simulation refused the drive and its full partition hash stayed identical. A hibernated volume with the same open journal also remained byte-identical. With a separate allocation error, replay completed but the allocation check refused launch. The volume stayed marked dirty and a second attempt refused it again. An ext4 appliance with four virtual disks passed its guest data and repeat-launch checks.
+
+`tests/fixtures/windows-unclean-usb.raw.xz` contains the Windows-generated test drive. All 14 virtual USB cases in `tests/boot_ntfs.py` and all 19 unit tests passed. One maintenance VM timed out at host power-off after the disk checks had passed. The isolated repeat powered off successfully. The attached physical appliance drive was left untouched.
+
+## Read-only appliance drive at startup
+
+On the physical PC, the launcher found the drive and then reported that it could not mount the volume in the requested mode. The photograph shows the launcher message only. On the previous `ntfs-short-names-20261205` ISO, three virtual USB drives carrying the same `0x0080` flag reproduced that message. One had a Windows hibernation marker, one had a version 2.0 NTFS journal restart page, and one was write-protected. The service journal recorded a distinct cause in each case. Adding `systemd.journald.forward_to_console=1` to a one-time boot of the same ISO displayed the journal's cached-metadata refusal on VGA.
+
+The unsigned `ntfs-mount-guidance-20261206` ISO has SHA-256 `feb71e47d1c7c17d17cbeaba0cf7748da928cd4497508f49b7a8c3915707e645`. On the same three types of virtual drive, the normal launcher displayed the corresponding recovery instruction. A fourth drive with damaged journal restart pages displayed the driver's journal error. Each refusal preserved the entire USB image byte-for-byte, released the mount and left the guest stopped.
+
+Read-only inspection of the appliance drive while mounted in Windows showed a clear volume dirty bit and two NTFS 1.1 journal restart pages with a client in use and the journal clean flag clear. Copying only those two pages into a disposable appliance test volume reproduced the photographed message with the previous ISO. The updated ISO displayed the driver's specific error, `The disk contains an unclean file system (0, 0)`. The journal state at the earlier physical boot is unknown.
+
+All eleven virtual USB scenarios in `tests/boot_ntfs.py` and all nineteen unit tests passed. An unattended UEFI boot displayed the cached-metadata instruction on VGA. Healthy ext4 and NTFS test guests each displayed a QR and wrote their disk markers. One additional emulated NTFS run was stopped at the guest BIOS after the repeat run passed.
+
+## Windows short filename setting on NTFS
+
+The physical launcher reported `Volume Flags: 0x0080` on the appliance drive. This bit records a Windows short filename setting. The dirty bit is `0x0001`. [NTFS volume flag definitions](https://dfir.ru/2019/01/19/ntfs-today/)
+
+On copies of one virtual NTFS USB drive with `0x0080`, the diagnostic ISO reproduced the photographed read-only stop. The previous normal image (`ntfs-recovery-20261204`) instead requested Windows `chkdsk`. The disk remained byte-identical in both runs.
+
+The unsigned `ntfs-short-names-20261205` image adds the updated launcher module to that normal ISO. Its SHA-256 is `e46217d053b5c760e832e056a2c9b8de907d9b07517ce3201941b782d6091922`. Its default BIOS and UEFI boots started the test guest without keyboard input. In both runs a QR reader decoded the guest's code from the launcher display, the guest wrote its unique marker to the VMDK, and the NTFS volume still reported `0x0080`.
+
+All ten cases in `tests/boot_ntfs.py` passed. With the same Windows setting, a hibernated test drive and a drive also marked dirty (`0x0081`) both stayed byte-identical after the launcher refused write access. The first maintenance test initially timed out during host power-off after the disk checks. Its isolated rerun powered off on both images.
+
+An ext4 appliance also booted unattended, displayed its guest QR and wrote its marker to disk. The same four-disk XML configuration passed on ext4 and compressed NTFS, including read-only discovery, fixed and proportional disk growth, guest data checks and repeat launches. All replacement-image checks used virtual USB drives.
+
 ## NTFS recovery and local startup messages
 
 The unsigned `ntfs-recovery-20261204` ISO has SHA-256 `c19c7350bce03724ea94a7c032c9d301e029fc6adbf3773634abce0f4a4223e8`. The launcher, progress and disk-growth Python modules, both systemd units and the compiled NTFS helper in the ISO matched the build sources and helper binary.

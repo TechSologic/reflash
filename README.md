@@ -66,7 +66,7 @@ Keep the previous boot USB until you have checked the guest console and reached 
 
 ## Prepare the appliance drive
 
-The example BIOS appliance has two files at the root of an ext4 or NTFS partition.
+The launcher detects ext4 and NTFS appliance partitions automatically. Both use the same XML configuration. The example BIOS appliance has two files at the partition root.
 
 ```text
 portable-appliance-launcher.xml
@@ -84,7 +84,9 @@ Use the exact XML filename shown above. The launcher reads a restricted subset o
 
 Use one VirtIO interface on the `default` NAT network and one `<console type="pty"/>`. The launcher supplies the graphical display. Its local monitor shows the guest VGA console during normal boot. A guest serial login also requires the guest OS to enable its serial console.
 
-On Windows, safely eject the NTFS drive after copying. Existing NTFS-compressed appliance files are supported. If the selected drive is marked dirty after an unclean disconnect, leave it connected while the launcher checks the USB filesystem that holds the appliance files. It checks cluster allocation and the two copies of the NTFS boot sector. If the backup copy is blank and the primary copy matches the partition layout, it can restore the backup. Once the checks pass and NTFS allows writes with a clean journal, the launcher clears the dirty flag and continues automatically.
+After an unexpected disconnect, plug the NTFS appliance drive back in and leave it connected during startup. If Windows left a recoverable journal, the launcher previews and replays the recorded filesystem updates automatically, even when Windows left the dirty flag clear. The screen shows when replay and the filesystem check are in progress. Once the checks pass, the launcher clears the dirty flag, mounts the drive for writing and starts the appliance. Existing NTFS-compressed appliance files are supported.
+
+Safely ejecting the drive after copying is still the best way to finish a transfer. Recovery can restore recorded filesystem changes. Data that never reached the drive can still be lost.
 
 If the launcher asks for a Windows check, connect the drive to Windows and run `chkdsk X: /f` in an Administrator terminal, replacing `X:` with the appliance drive’s letter. If Windows was hibernated with the drive attached, resume that Windows session first. Safely eject the drive before reconnecting it to the launcher.
 
@@ -172,9 +174,14 @@ Use **Ctrl+]** to leave the guest's serial console. Wait for the safe-removal me
 
 On a normal boot, record the on-screen error before rebooting because host logs are held in RAM. In the [maintenance console](#maintenance-console), run `appliance status` and `appliance scan`. For discovery and shutdown messages from the current boot, use `journalctl -b -u appliance-lifecycle.service -u appliance-maintain.service`.
 
+To see the NTFS driver's reason on an older boot USB, edit its normal boot entry for one boot. In UEFI press **e**, append `systemd.journald.forward_to_console=1` to the line starting with `linux`, then press **Ctrl+X**. In BIOS press **Tab**, append the same option, then press **Enter**. Look for the `appliance[...]` lines immediately before **trying read-only**.
+
 | What you see | What to check |
 | --- | --- |
 | **Waiting for an appliance drive** stays on screen | Confirm that the data drive is attached by USB and has an ext4 or NTFS **partition** with the XML at its root. Check the scan output for a device-specific validation error. The launcher skips partitions that are already mounted. |
+| **NTFS diagnostic complete** with `Volume Flags: 0x0080` | The diagnostic boot image stops after reading the drive. This flag means Windows disabled short filename creation. Write the updated normal launcher image to the **boot USB** in **DD Image mode**, then boot with the existing appliance drive connected. [Tested image and checksum](docs/validation.md#windows-short-filename-setting-on-ntfs) |
+| **Volume could not be mounted in the requested mode** after the drive was found | Earlier images show this message for several causes. The updated launcher displays the driver's reason. For **Windows hibernation** or **metadata cached by Windows**, reconnect the appliance drive to the Windows PC that last used it, resume the session if needed, and use **Safely Remove Hardware**. Wait for Windows to confirm removal before retrying. For **write-protected**, check the drive or adapter for a lock switch. [Tested image and checksum](docs/validation.md#read-only-appliance-drive-at-startup) |
+| **The disk contains an unclean file system** on an older boot USB | Update the boot USB in **DD Image mode**. The updated launcher can replay an open Windows NTFS journal automatically. If it reports **NTFS journal recovery stopped**, follow the Windows check instructions above. [Tested image and checksum](docs/validation.md#windows-ntfs-journal-replay) |
 | `expected exactly one eligible USB partition with that filesystem UUID` | Connect only the intended drive. A sector-for-sector clone carries the same filesystem UUID as its source. |
 | `unexpected attribute on disk` after adding `size="auto"` | Check the **boot** image. In maintenance run `sha256sum /usr/local/lib/appliance_launcher/definition.py` and compare it with the [tested parser hashes](docs/validation.md#disk-sizing-compatibility). If using an older image, flash a compatible boot USB and keep the appliance XML. If the parser matches, check every disk tag for extra attributes. |
 | `hardware virtualization is unavailable` or `insufficient host memory or vCPUs` | Check the PC's firmware virtualization setting and the requested guest memory and vCPUs. If the launcher itself runs in a VM, that VM needs access to KVM through nested virtualization. |
@@ -221,7 +228,7 @@ On a host with working nested KVM, install GNU binutils, NTFS-3G, `qrencode` and
 
 The `boot_image.py` test boots the BIOS image in maintenance mode four times. It attaches an emulated USB SSD or removable flash drive at boot and after boot. It checks console authentication, rejects an unapproved digest, ignores alternate, nested and symlinked definitions on another USB drive, and compares the internal control disk byte-for-byte after shutdown.
 
-With `ntfs-3g` installed on the test host, run `python3 tests/boot_ntfs.py PATH_TO_ISO` to check read-only discovery, recovery of a dirty compressed NTFS drive, and refusal of hibernated volumes, inconsistent allocation maps and damaged journals. Run `python3 tests/boot_network_startup.py PATH_TO_ISO ntfs-recovery` to check the local screen while waiting for a USB drive and automatically starting its appliance after recovery. The guest portability test below also accepts `--filesystem ntfs`.
+With `ntfs-3g` installed on the test host, run `python3 tests/boot_ntfs.py PATH_TO_ISO` to check read-only discovery, recovery of a Windows-formatted USB disconnected during writes, recovery of a dirty compressed NTFS drive, and refusal of hibernated volumes, inconsistent allocation maps and damaged journals. Run `python3 tests/boot_network_startup.py PATH_TO_ISO ntfs-recovery` to check the local screen while waiting for a USB drive and automatically starting its appliance after recovery. The guest portability test below also accepts `--filesystem ntfs`.
 
 Run `python3 tests/boot_disk_growth.py PATH_TO_ISO ext4` and repeat with `ntfs` to check a four-disk appliance on virtual USB storage. The test verifies read-only discovery, fixed-first growth, proportional auto sizes, an unsized disk, guest data and a repeat launch. The ext4 test also boots a fresh launcher after running out of space midway through growth.
 
