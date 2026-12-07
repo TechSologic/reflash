@@ -48,7 +48,7 @@ def fixture(directory, name, filesystem, bootsector, *, dirty_ntfs=False):
         f.write(b"?" * 512)
         f.write(test_card(payload))
         f.truncate(2 * 1024**2)
-    subprocess.run(["qemu-img", "convert", "-f", "raw", "-O", "vmdk", str(raw), str(files / "system.vmdk")], check=True)
+    subprocess.run(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", str(raw), str(files / "system.qcow2")], check=True)
     image, _ = appliance_disk(directory, name, files, filesystem=filesystem, extra_mib=32, dirty_ntfs=dirty_ntfs)
     return image, bytes(record), payload
 
@@ -57,21 +57,21 @@ def wrote_record(directory, image, filesystem, record):
     # Inspect a throwaway copy. Guest execution is proven by LBA 1, which was
     # filled with question marks before start and is unique to each guest.
     part = directory / "probe.part"
-    disk = directory / "probe.vmdk"
+    disk = directory / "probe.qcow2"
     sector = directory / "probe.sector"
     with image.open("rb") as src, part.open("wb") as dest:
         src.seek(1024**2)
         shutil.copyfileobj(src, dest)
     disk.unlink(missing_ok=True)
     if filesystem == "ext4":
-        subprocess.run(["debugfs", "-R", f"dump /system.vmdk {disk}", str(part)],
+        subprocess.run(["debugfs", "-R", f"dump /system.qcow2 {disk}", str(part)],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     else:
         with disk.open("wb") as dest:
-            result = subprocess.run(["ntfscat", "-f", str(part), "/system.vmdk"], stdout=dest, stderr=subprocess.DEVNULL)
+            result = subprocess.run(["ntfscat", "-f", str(part), "/system.qcow2"], stdout=dest, stderr=subprocess.DEVNULL)
         if result.returncode:
             return False
-    result = subprocess.run(["qemu-img", "dd", "-f", "vmdk", f"if={disk}", f"of={sector}",
+    result = subprocess.run(["qemu-img", "dd", "-f", "qcow2", f"if={disk}", f"of={sector}",
                              "bs=512", "skip=1", "count=2"], capture_output=True)
     return result.returncode == 0 and sector.read_bytes()[:512] == record
 

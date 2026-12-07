@@ -2,6 +2,22 @@
 
 Builds tested before the project was renamed retain their original filenames and checksums below. For commands to test the current image, see the [Reflash guide](../README.md#test-reflash).
 
+## Automatic guest RAM
+
+The `reflash-auto-ram-20261206` ISO has SHA-256 `c84c8cac98d8975ecf8ae3a6f3d679680ecea78a56833f1b79bd55d9daf31d6c`. The matching UnoLock ZIP has SHA-256 `0f844e7d1020fc8700324295ac69f24c7864e30878abcfaee63261f6f2ec6e7e`. It requests a 4096 MiB minimum. The QCOW2, firmware variables, guest UUID and MAC match the preceding internal ZIP.
+
+An 8 GiB simulated AMD host reported 7555 MiB available just before launch. Libvirt started the packaged appliance with 6531 MiB. A separate boot reached the Flatcar kernel using software CPU emulation for the guest. On a 5 GiB host, the launcher reported a 582 MiB shortfall and the appliance USB image retained its original SHA-256. A 38 GiB host assigned the 32768 MiB maximum, and a fixed 512 MiB definition started with 512 MiB. [Packaged RAM test](../tests/boot_memory.py)
+
+A disposable 6 GiB Reflash host assigned 4494 MiB to a Linux guest. The guest held 3631 MiB of RAM and completed 42 verified 64 MiB disk copies in 121 seconds. The lowest host `MemAvailable` sample was 1231 MiB. This copy test used a software-emulated guest CPU after nested KVM on WSL paused at entry. A sustained UnoLock node backup on physical hardware remains untested.
+
+## QCOW2 disk sizing
+
+The `reflash-qcow2-20261206` ISO has SHA-256 `52263a998c802db3972118b148f4b33f938a12479bda02db5f1992b62b4306d1`. Its build record lists QCOW2 and VMDK support.
+
+On both virtual ext4 and NTFS USB drives, the test grew a fixed disk to 24 MiB, retained a 4 MiB disk at its original size, and divided the remaining budget between two QCOW2 disks in their original 1:2 ratio. It stopped the sizing process immediately after QEMU resized the first automatic disk. A fresh host boot finished the remaining disk, preserved the test sectors and cleared the checkpoint. A repeat launch kept all four capacities. The legacy VMDK test also recovered after running out of space on ext4. [Disk growth test](../tests/boot_disk_growth.py)
+
+The UnoLock ZIP’s QCOW2 and firmware variables booted Flatcar directly under UEFI/KVM. An emulated AMD host booted the release ISO and libvirt reported the packaged appliance running at 20 GiB. On a separate disposable copy with `size="auto"`, libvirt reported the expected 28,221,820,928 bytes. The nested guest did not display a Flatcar banner on VGA or serial within the test windows. A hardware-accelerated nested run on the WSL test machine paused at KVM entry with hardware error `0x7`. Libvirt reported no disk errors. These trials used virtual USB drives.
+
 ## Windows NTFS journal replay
 
 The unsigned `ntfs-journal-replay-20261206` ISO has SHA-256 `15f65543768ed99776fcbf06ab5d2918d9e9583560ac2643290e985c50c153fe`. The test used a disposable virtual USB formatted by Windows PE. It contained a launcher XML, a compressed bootable test VMDK, a canary file and a directory of numbered files. Interrupting Windows during file creation left an open version 1.1 NTFS journal with volume flags `0x0080`. The previous ISO rejected a copy of this drive, reported `The disk contains an unclean file system (0, 0)`, and left its contents byte-identical.

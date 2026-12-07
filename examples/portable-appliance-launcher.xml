@@ -1,23 +1,24 @@
 <domain type="kvm">
   <name>example-appliance</name>
   <uuid>82bed8d5-cc7b-47e2-af2b-ff209e1d10c1</uuid>
+  <!-- Add size="auto" to use available host RAM with this value as the guest minimum. -->
   <memory unit="MiB">4096</memory>
   <vcpu>2</vcpu>
   <os><type arch="x86_64">hvm</type><boot dev="hd"/></os>
   <devices>
-    <!-- Per-disk sizing needs a compatible launcher. See "Grow a VMDK automatically" in the README.
+    <!-- Per-disk sizing needs a compatible launcher. See "Grow an appliance disk automatically" in the README.
          Omit size to keep capacity, or set a fixed minimum such as size="64GiB".
          Disks with size="auto" share the remaining budget in proportion to their virtual capacities. -->
     <disk type="file" device="disk">
-      <driver name="qemu" type="vmdk"/>
-      <source file="system.vmdk"/>
+      <driver name="qemu" type="qcow2"/>
+      <source file="system.qcow2"/>
       <target dev="vda" bus="virtio"/>
     </disk>
-    <!-- Uncomment this disk if the appliance also has a data.vmdk to grow automatically. -->
+    <!-- Uncomment this disk if the appliance also has a data.qcow2 to grow automatically. -->
     <!--
     <disk type="file" device="disk" size="auto">
-      <driver name="qemu" type="vmdk"/>
-      <source file="data.vmdk"/>
+      <driver name="qemu" type="qcow2"/>
+      <source file="data.qcow2"/>
       <target dev="vdb" bus="virtio"/>
     </disk>
     -->

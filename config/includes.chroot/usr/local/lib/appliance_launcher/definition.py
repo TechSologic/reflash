@@ -14,9 +14,10 @@ from defusedxml.ElementTree import fromstring
 DISPLAY_SOCKET = "/run/portable-appliance-display/guest.sock"
 MARKER = "portable-appliance-launcher.xml"
 MAX_XML = 65536
+MAX_MEMORY_MIB = 32768
 NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}"
 NS = "{urn:portable-appliance-launcher}"
-MAX_VMDK_BYTES = 4 * 1024**4
+MAX_DISK_BYTES = 4 * 1024**4
 # A monolithicSparse grain table stores file offsets in 32-bit sectors.
 MAX_EXTENT_BYTES = 2**32 * 512
 
@@ -63,7 +64,7 @@ def check_vmdk(handle, basename):
     header = handle.read(512)
     require(len(header) == 512 and header[:4] == b"KDMV", "expected sparse VMDK header")
     version, flags, capacity, grain, offset, count = struct.unpack_from("<IIQQQQ", header, 4)
-    require(version == 1 and flags in (1, 3) and 0 < capacity <= MAX_VMDK_BYTES // 512 and
+    require(version == 1 and flags in (1, 3) and 0 < capacity <= MAX_DISK_BYTES // 512 and
             8 <= grain <= 2048 and grain & (grain - 1) == 0 and offset == 1 and
             1 <= count <= 128, "unsupported sparse VMDK geometry or flags")
     descriptor = handle.read(count * 512)
@@ -97,6 +98,43 @@ def check_vmdk(handle, basename):
         rf'RW\s+{capacity}\s+SPARSE\s+"{re.escape(basename)}"', extents[0]),
         "expected a single sparse extent naming the disk itself")
     return capacity * 512
+
+
+def check_qcow2(handle):
+    # Inspect the first cluster only. No image-supplied path is ever opened.
+    handle.seek(0)
+    header = handle.read(104)
+    require(len(header) == 104 and header[:4] == b"QFI\xfb", "expected QCOW2 header")
+    version, backing, backing_len, cluster_bits, size, encryption = struct.unpack_from(">IQIIQI", header, 4)
+    snapshots, snapshot_offset = struct.unpack_from(">IQ", header, 60)
+    require(version in (2, 3) and 9 <= cluster_bits <= 21 and
+            0 < size <= MAX_DISK_BYTES and size % 512 == 0, "unsupported QCOW2 geometry")
+    require(not (backing or backing_len or encryption or snapshots or snapshot_offset),
+            "expected standalone QCOW2 without encryption or snapshots")
+    cluster_size = 1 << cluster_bits
+    handle.seek(0)
+    cluster = handle.read(cluster_size)
+    require(len(cluster) == cluster_size, "truncated QCOW2 header cluster")
+    end = 72
+    if version == 3:
+        incompatible, compatible, autoclear, order, end = struct.unpack_from(">QQQII", header, 72)
+        require(incompatible == 0 and compatible in (0, 1) and autoclear == 0 and order == 4,
+                "unsupported or unclean QCOW2 features")
+        require(end in (104, 112) and not any(cluster[104:end]), "unsupported QCOW2 header extensions")
+    while end + 8 <= cluster_size:
+        kind, length = struct.unpack_from(">II", cluster, end)
+        if kind == 0 and length == 0:
+            return size
+        # QEMU emits this descriptive feature-name table for standalone images.
+        require(kind == 0x6803F857 and length % 48 == 0, "unsupported QCOW2 extension")
+        end += 8 + length
+    raise ValueError("unterminated QCOW2 header extensions")
+
+
+def disk_capacity(handle, basename):
+    if basename.endswith(".qcow2"):
+        return check_qcow2(handle)
+    return check_vmdk(handle, basename)
 
 
 def layout(node, attributes=(), children=(), repeated=(), text=False):
@@ -170,10 +208,10 @@ def read_growth_weights(root, name, auto):
     entries = record.split()
     require(len(record) <= 256 and len(entries) == len(auto) and
             all(re.fullmatch(rb"[1-9][0-9]{0,12}", value) for value in entries),
-            f"invalid VMDK growth checkpoint {name}")
+            f"invalid disk growth checkpoint {name}")
     saved = dict(zip(auto, map(int, entries)))
-    require(all(size <= MAX_VMDK_BYTES and size % 512 == 0 for size in saved.values()),
-            f"invalid VMDK growth checkpoint {name}")
+    require(all(size <= MAX_DISK_BYTES and size % 512 == 0 for size in saved.values()),
+            f"invalid disk growth checkpoint {name}")
     return saved
 
 
@@ -218,8 +256,27 @@ def disk_growth_plan(root, xml, disks):
             if capacity > auto[path]:
                 targets[path] = capacity
     for path, capacity in targets.items():
+        if path.endswith(".qcow2"):
+            require(capacity <= MAX_DISK_BYTES, f"{path}: QCOW2 capacity exceeds 4 TiB")
+            continue
         require(capacity < MAX_EXTENT_BYTES, f"{path}: growth must fit in a single 2 TiB VMDK extent")
     return plan
+
+
+@dataclass(frozen=True)
+class GuestMemory:
+    minimum_mib: int
+    automatic: bool
+
+    def select(self, available_mib):
+        reserve = 1024 if self.automatic else 384
+        shortfall = self.minimum_mib + reserve - available_mib
+        require(shortfall <= 0,
+                f"Insufficient host memory. Need {shortfall} MiB more for {self.minimum_mib} MiB "
+                f"guest RAM and {reserve} MiB host reserve ({available_mib} MiB available).")
+        if self.automatic:
+            return min(available_mib - reserve, MAX_MEMORY_MIB)
+        return self.minimum_mib
 
 
 def compile_domain(root, xml, pinned, bind_file):
@@ -231,11 +288,13 @@ def compile_domain(root, xml, pinned, bind_file):
     name = leaf(domain, "name", text=True).text or ""
     require(re.fullmatch(NAME, name), "invalid domain name")
     identity = str(uuid.UUID(leaf(domain, "uuid", text=True).text or ""))
-    memory = leaf(domain, "memory", ("unit",), text=True)
+    memory = leaf(domain, "memory", ("unit", "size"), text=True)
+    size = memory.attrib.pop("size", None)
+    require(size in (None, "auto"), 'expected size="auto" or no size attribute on memory')
     require(memory.attrib == {"unit": "MiB"}, "expected memory in MiB")
-    ram = int(memory.text or "0")
+    ram = GuestMemory(int(memory.text or "0"), size == "auto")
     cpus = int(leaf(domain, "vcpu", text=True).text or "0")
-    require(64 <= ram <= 32768 and 1 <= cpus <= 16, "unsupported memory or vCPU count")
+    require(64 <= ram.minimum_mib <= MAX_MEMORY_MIB and 1 <= cpus <= 16, "unsupported memory or vCPU count")
 
     os_node = child(domain, "os")
     layout(os_node, ("firmware",), ("type", "boot", "nvram"))
@@ -271,12 +330,13 @@ def compile_domain(root, xml, pinned, bind_file):
         layout(disk, ("type", "device", "size"), ("driver", "source", "target"))
         size = disk.attrib.pop("size", None)
         require(disk.attrib == {"type": "file", "device": "disk"}, "expected a file disk")
-        require(leaf(disk, "driver", ("name", "type")).attrib == {"name": "qemu", "type": "vmdk"},
-                "expected explicitly typed VMDK")
+        driver = leaf(disk, "driver", ("name", "type"))
+        fmt = driver.get("type")
+        require(driver.get("name") == "qemu" and fmt in ("qcow2", "vmdk"), "expected explicitly typed QCOW2 or VMDK")
         source = leaf(disk, "source", ("file",))
         relative = source.get("file", "")
         basename = relative.split("/")[-1]
-        require(relative.endswith(".vmdk") and relative not in sizing, "invalid or duplicate disk path")
+        require(relative.endswith("." + fmt) and relative not in sizing, "invalid or duplicate disk path")
         target = leaf(disk, "target", ("dev", "bus"))
         dev = target.get("dev", "")
         require(target.get("bus") == "virtio" and re.fullmatch("vd[a-h]", dev) and dev not in targets,
@@ -286,7 +346,7 @@ def compile_domain(root, xml, pinned, bind_file):
             require(size is None, f"{dev}: disk size specified twice")
             size = legacy_sizes.pop(dev)
         with open_regular(root, relative) as handle:
-            sizing[relative] = (check_vmdk(handle, basename), size)
+            sizing[relative] = (disk_capacity(handle, basename), size)
             dest = pinned / f"disk-{index}" / basename
             bind_file(handle, dest)
             source.set("file", str(dest))

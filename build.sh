@@ -71,6 +71,8 @@ cp chroot.packages.live "$stage/packages.txt"
 {
     echo "Source: $revision"
     echo "Distribution: trixie"
+    echo "Appliance disk formats: qcow2 vmdk"
+    echo "Appliance memory sizing: fixed auto"
     dpkg-query -W live-build debootstrap squashfs-tools xorriso
 } > "$stage/build.txt"
 (cd "$stage" && sha256sum "$image" packages.txt build.txt >SHA256SUMS && sha256sum --check SHA256SUMS)

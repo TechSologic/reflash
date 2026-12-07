@@ -64,8 +64,8 @@ runcmd:
   - [systemctl, enable, --now, test-appliance-marker.service]
 EOF
 genisoimage -quiet -output "$work/seed.iso" -volid cidata -joliet -rock "$work/user-data" "$work/meta-data"
-qemu-img convert -f qcow2 -O vmdk -o subformat=monolithicSparse "$source_image" "$out/system.vmdk"
-qemu-img convert -f raw -O vmdk -o subformat=monolithicSparse "$work/seed.iso" "$out/seed.vmdk"
+qemu-img convert -f qcow2 -O qcow2 "$source_image" "$out/system.qcow2"
+qemu-img convert -f raw -O qcow2 "$work/seed.iso" "$out/seed.qcow2"
 python3 - "$example" "$out" "$instance" <<'PY'
 from copy import deepcopy
 from pathlib import Path
@@ -81,7 +81,7 @@ domain.find("vcpu").text = "1"
 domain.find("devices/interface/mac").set("address", "52:54:00:" + secrets.token_bytes(3).hex(":"))
 devices = domain.find("devices")
 seed = deepcopy(devices.find("disk"))
-seed.find("source").set("file", "seed.vmdk")
+seed.find("source").set("file", "seed.qcow2")
 seed.find("target").set("dev", "vdb")
 devices.insert(1, seed)
 ET.indent(domain)

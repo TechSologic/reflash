@@ -24,7 +24,7 @@ def appliance_disk(directory, name, files=None, invalid_marker=False, filesystem
         files = directory / (name + "-files")
         files.mkdir()
         shutil.copyfile(ROOT / "examples" / MARKER, files / MARKER)
-        subprocess.run(["qemu-img", "create", "-q", "-f", "vmdk", str(files / "system.vmdk"), "16M"], check=True)
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", str(files / "system.qcow2"), "16M"], check=True)
         if invalid_marker:
             (files / "backup").mkdir()
             (files / MARKER).rename(files / "alternate.xml")

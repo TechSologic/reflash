@@ -339,6 +339,12 @@ def unique_partition(fsid):
     return matches[0]
 
 
+def available_memory_mib():
+    match = re.search(r"^MemAvailable:[ \t]+(\d+)[ \t]+kB$", Path("/proc/meminfo").read_text(), re.M)
+    require(match, "Cannot read available host RAM from /proc/meminfo.")
+    return int(match[1]) // 1024
+
+
 def start(part, digest):
     require(not any(RUN.glob("*/session.json")), "an appliance session is already active or awaiting cleanup")
     require(not virsh("list", "--uuid"), "a VM is already running")
@@ -351,10 +357,9 @@ def start(part, digest):
     with read_volume(part, paths.volume):
         xml, seen = definition_bytes(paths.volume)
         require(seen == digest, "definition changed after discovery")
-        _, identity, ram, cpus, _ = compile_domain(paths.volume, xml, paths.pinned, lambda handle, dest: None)
-    available = re.search(r"^MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text(), re.M)
-    require(available and ram + 384 <= int(available[1]) // 1024 and cpus <= len(os.sched_getaffinity(0)),
-            "insufficient host memory or vCPUs")
+        _, identity, memory, cpus, _ = compile_domain(paths.volume, xml, paths.pinned, lambda handle, dest: None)
+    memory.select(available_memory_mib())
+    require(cpus <= len(os.sched_getaffinity(0)), "insufficient host vCPUs")
     require(identity not in virsh("list", "--all", "--uuid").splitlines(), "domain UUID is already defined")
     require(ET.fromstring(xml).findtext("name") not in virsh("list", "--all", "--name").splitlines(),
             "domain name is already defined")
@@ -376,7 +381,12 @@ def start(part, digest):
         run("virt-xml-validate", str(config), "domain")
         grow_disks(paths.volume, growth)
         compile_domain(paths.volume, xml, paths.pinned, bind_file)
-        report("Starting the appliance...")
+        # USB repair and growth can take time. Size the guest from current host RAM.
+        available = available_memory_mib()
+        ram = memory.select(available)
+        domain.find("memory").text = str(ram)
+        config.write_bytes(ET.tostring(domain))
+        report(f"Starting the appliance with {ram} MiB RAM ({available} MiB available before launch).")
         virsh("create", "--validate", str(config))
     except BaseException:
         # A lost libvirt reply may follow a successful creation. Keep disks

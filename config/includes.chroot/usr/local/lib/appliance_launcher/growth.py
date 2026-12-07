@@ -1,11 +1,11 @@
-"""Grow an offline standalone VMDK and publish the verified copy on its own volume."""
+"""Grow offline standalone QCOW2 and VMDK appliance disks."""
 import os
 from pathlib import Path
 import stat
 import subprocess
 import tempfile
 
-from definition import MAX_EXTENT_BYTES, check_vmdk, open_regular, require
+from definition import MAX_EXTENT_BYTES, check_vmdk, disk_capacity, open_regular, require
 from progress import report
 
 
@@ -36,42 +36,51 @@ def grow_disks(volume, plan):
         sync_directory(volume)
 
 
-def copy_vmdk(source, staged, basename, size):
-    # Expose only these two disks and the libraries needed by QEMU. Keep the
-    # original read-only even when its USB file permissions require DAC override.
-    original = "/input/" + basename
-    enlarged = "/output/" + basename
-    proc = f"/proc/{os.getpid()}/fd"
+def run_image_tool(bindings, *args):
+    # QEMU sees only the pinned disk files, its executable and its libraries.
     sandbox = [
         "bwrap", "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-net",
         "--unshare-ipc", "--unshare-uts", "--clearenv", "--cap-drop", "ALL",
         "--cap-add", "CAP_DAC_OVERRIDE", "--ro-bind", "/usr/bin/qemu-img", "/usr/bin/qemu-img",
         "--ro-bind", "/usr/lib", "/usr/lib", "--ro-bind", "/usr/lib64", "/usr/lib64",
         "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--dev", "/dev",
-        "--ro-bind", f"{proc}/{source.fileno()}", original,
-        "--bind", f"{proc}/{staged.fileno()}", enlarged, "--remount-ro", "/", "/usr/bin/qemu-img",
     ]
+    for mode, handle, dest in bindings:
+        sandbox.extend([mode, f"/proc/{os.getpid()}/fd/{handle.fileno()}", dest])
+    result = subprocess.run([*sandbox, "--remount-ro", "/", "/usr/bin/qemu-img", *args], stdin=subprocess.DEVNULL)
+    require(result.returncode == 0, f"{bindings[-1][2]}: qemu-img {args[0]} failed during growth")
 
-    def qemu_img(*args):
-        result = subprocess.run([*sandbox, *args], stdin=subprocess.DEVNULL)
-        require(result.returncode == 0, f"{basename}: qemu-img {args[0]} failed during growth")
 
-    qemu_img("create", "-q", "-f", "vmdk", "-o", "subformat=monolithicSparse", enlarged, str(size))
+def copy_vmdk(source, staged, basename, size):
+    original = "/input/" + basename
+    enlarged = "/output/" + basename
+    bindings = [("--ro-bind", source, original), ("--bind", staged, enlarged)]
+    run_image_tool(bindings, "create", "-q", "-f", "vmdk", "-o", "subformat=monolithicSparse", enlarged, str(size))
     # The initial logical file length includes both grain tables and alignment.
     require(os.fstat(staged.fileno()).st_size + size <= MAX_EXTENT_BYTES,
             f"{basename}: requested capacity plus VMDK metadata exceeds the single-extent limit of 2 TiB")
-    qemu_img("convert", "-n", "--target-is-zero", "-f", "vmdk", "-O", "vmdk", original, enlarged)
-    qemu_img("compare", "-q", "-f", "vmdk", "-F", "vmdk", original, enlarged)
+    run_image_tool(bindings, "convert", "-n", "--target-is-zero", "-f", "vmdk", "-O", "vmdk", original, enlarged)
+    run_image_tool(bindings, "compare", "-q", "-f", "vmdk", "-F", "vmdk", original, enlarged)
     require(check_vmdk(staged, basename) == size, "unexpected capacity after VMDK growth")
 
 
 def grow_disk(volume, relative, size):
     path = volume / relative
     with open_regular(volume, relative) as source:
-        current = check_vmdk(source, path.name)
+        current = disk_capacity(source, path.name)
         if size <= current:
             return
         report(f"Growing {relative} from {current} to {size} bytes. Keep the USB drive connected.")
+        if path.suffix == ".qcow2":
+            image = "/disk/" + path.name
+            bindings = [("--bind", source, image)]
+            run_image_tool(bindings, "check", "-q", "-f", "qcow2", image)
+            run_image_tool(bindings, "resize", "-q", "-f", "qcow2", "--preallocation=off", image, str(size))
+            os.fsync(source.fileno())
+            run_image_tool(bindings, "check", "-q", "-f", "qcow2", image)
+            # Bypass any buffered reads of the header from before the resize.
+            require(os.pread(source.fileno(), 8, 24) == size.to_bytes(8, "big"), "unexpected capacity after QCOW2 growth")
+            return
         info = os.fstat(source.fileno())
         with tempfile.NamedTemporaryFile(prefix=".pal-grow-", dir=path.parent, delete=False) as staged:
             temporary = Path(staged.name)

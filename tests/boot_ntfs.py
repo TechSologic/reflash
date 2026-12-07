@@ -14,7 +14,7 @@ from boot_image import MARKER, appliance_disk, boot, guest_command
 def check_media(vm, fsid, digest, *, original_hash, state, short_names_disabled=False):
     guest_command(vm, f'dev=/dev/disk/by-uuid/{fsid}; test -b "$dev" && '
                       f'test "$(sha256sum "$dev" | cut -d" " -f1)" = {original_hash}')
-    guest_command(vm, 'ntfsinfo -F /system.vmdk "$dev" | grep -F COMPRESSED')
+    guest_command(vm, 'ntfsinfo -F /system.qcow2 "$dev" | grep -F COMPRESSED')
     # These tools modify only the throwaway USB partition created by this test.
     if state not in ("clean", "hibernated", "write-protected"):
         guest_command(vm, 'ntfsfix "$dev" && ntfsinfo -f -m "$dev" | grep -F "0x0001"')
@@ -50,7 +50,7 @@ def check_media(vm, fsid, digest, *, original_hash, state, short_names_disabled=
 
     if state in ("clean", "dirty", "blank-boot-copy"):
         # This fixture has no bootable guest OS to modify either file.
-        guest_command(vm, 'vmdk=$(ntfscat -f "$dev" /system.vmdk | sha256sum)')
+        guest_command(vm, 'disk_hash=$(ntfscat -f "$dev" /system.qcow2 | sha256sum)')
         result = guest_command(vm, f'appliance start {fsid} {digest}')
         if ("The dirty flag was cleared" in result) != (state != "clean"):
             raise RuntimeError("unexpected dirty-flag repair status")
@@ -59,7 +59,7 @@ def check_media(vm, fsid, digest, *, original_hash, state, short_names_disabled=
         guest_command(vm, 'virsh destroy example-appliance && appliance maintain')
         expected_flags = "0x0080" if short_names_disabled else "0x0000"
         guest_command(vm, f'ntfsinfo -m "$dev" | grep -F "Volume Flags: {expected_flags}" && '
-                          'test "$(ntfscat "$dev" /system.vmdk | sha256sum)" = "$vmdk" && '
+                          'test "$(ntfscat "$dev" /system.qcow2 | sha256sum)" = "$disk_hash" && '
                           f'ntfscat "$dev" /portable-appliance-launcher.xml | sha256sum | grep -Fq {digest}')
         if state == "blank-boot-copy":
             guest_command(vm, 'cmp -n 512 -i "0:$offset" "$dev" "$dev"')

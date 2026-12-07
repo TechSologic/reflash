@@ -20,7 +20,7 @@ class PortableDefinitionTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.volume = Path(temporary.name)
-        self.xml = (ROOT / "examples" / MARKER).read_bytes()
+        self.xml = (ROOT / "examples" / "vmdk" / MARKER).read_bytes()
         (self.volume / MARKER).write_bytes(self.xml)
         subprocess.run(["qemu-img", "create", "-q", "-f", "vmdk", "-o", "subformat=monolithicSparse",
                         str(self.volume / "system.vmdk"), "16M"], check=True)
@@ -29,11 +29,29 @@ class PortableDefinitionTests(unittest.TestCase):
         return compile_domain(self.volume, xml, Path("/var/lib/libvirt/images/test"),
                               lambda handle, destination: None)
 
+    def test_guest_ram_at_launch(self):
+        auto_xml = self.xml.replace(b'<memory unit="MiB">', b'<memory unit="MiB" size="auto">')
+        runtime, _, automatic, _, _ = self.compile(auto_xml)
+        self.assertEqual(ET.fromstring(runtime).find("memory").attrib, {"unit": "MiB"})
+        self.assertEqual(automatic.select(5120), 4096)
+        self.assertEqual(automatic.select(7556), 6532)
+        self.assertEqual(automatic.select(65536), 32768)
+        with self.assertRaisesRegex(ValueError, "Need 1 MiB more"):
+            automatic.select(5119)
+        fixed = self.compile(self.xml)[2]
+        self.assertEqual(fixed.select(65536), 4096)
+        with self.assertRaisesRegex(ValueError, "Need 1 MiB more"):
+            fixed.select(4479)
+        for invalid in (auto_xml.replace(b'="auto"', b'=""'), auto_xml.replace(b'="auto"', b'="50%"'),
+                        auto_xml.replace(b'>4096<', b'>32769<'), auto_xml.replace(b'>4096<', b'>auto<')):
+            with self.subTest(xml=invalid), self.assertRaises(ValueError):
+                self.compile(invalid)
+
     def test_native_definition_and_schema(self):
         self.assertEqual(definition_bytes(self.volume), (self.xml, hashlib.sha256(self.xml).hexdigest()))
         runtime, identity, ram, cores, plan = self.compile(self.xml)
         self.assertEqual(plan.targets, {})
-        self.assertEqual((identity, ram, cores), ("82bed8d5-cc7b-47e2-af2b-ff209e1d10c1", 4096, 2))
+        self.assertEqual((identity, ram.select(4480), cores), ("82bed8d5-cc7b-47e2-af2b-ff209e1d10c1", 4096, 2))
         devices = ET.fromstring(runtime).find("devices")
         self.assertEqual(devices.find("video/model").get("type"), "vga")
         self.assertEqual(devices.find("graphics").attrib, {"type": "spice"})
@@ -45,6 +63,63 @@ class PortableDefinitionTests(unittest.TestCase):
         self.assertEqual(ET.fromstring(runtime).find("devices/disk/source").get("file"),
                          "/var/lib/libvirt/images/test/disk-0/system.vmdk")
         self.assertEqual((self.volume / MARKER).read_bytes(), self.xml)
+
+    def test_standalone_qcow2_sizing(self):
+        domain = ET.parse(ROOT / "examples" / MARKER)
+        disk = domain.find("devices/disk")
+        path = self.volume / "system.qcow2"
+        fs = SimpleNamespace(f_blocks=100 * 1024**2 // 4096, f_frsize=4096)
+        for compat in ("0.10", "1.1"):
+            subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-o", "compat=" + compat,
+                            path, "16M"], check=True)
+            for size, target in ((None, None), ("8MiB", None), ("32MiB", 32 * 1024**2),
+                                 ("auto", 90 * 1024**2), ("3TiB", 3 * 1024**4)):
+                with self.subTest(compat=compat, size=size), patch("definition.os.statvfs", return_value=fs):
+                    disk.attrib.pop("size", None)
+                    if size is not None:
+                        disk.set("size", size)
+                    runtime, *_, plan = self.compile(ET.tostring(domain.getroot()))
+                    self.assertEqual(plan.targets, {path.name: target} if target else {})
+                    rdisk = ET.fromstring(runtime).find("devices/disk")
+                    self.assertEqual(rdisk.find("driver").get("type"), "qcow2")
+                    self.assertNotIn("size", rdisk.attrib)
+        disk.set("size", "5TiB")
+        with self.assertRaisesRegex(ValueError, "4 TiB"):
+            self.compile(ET.tostring(domain.getroot()))
+
+    def test_mixed_disks_and_legacy_auto_size(self):
+        domain = ET.fromstring(self.xml)
+        devices = domain.find("devices")
+        qcow2 = ET.parse(ROOT / "examples" / MARKER).find("devices/disk")
+        qcow2.find("target").set("dev", "vdb")
+        devices.append(qcow2)
+        storage = ET.SubElement(ET.SubElement(domain, "metadata"), "storage", xmlns="urn:portable-appliance-launcher")
+        ET.SubElement(storage, "disk", target="vdb", size="auto")
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", self.volume / "system.qcow2", "8M"], check=True)
+        fs = SimpleNamespace(f_blocks=100 * 1024**2 // 4096, f_frsize=4096)
+        with patch("definition.os.statvfs", return_value=fs):
+            runtime, *_, plan = self.compile(ET.tostring(domain))
+        self.assertEqual(plan.targets, {"system.qcow2": (90 - 16) * 1024**2})
+        self.assertEqual([d.get("type") for d in ET.fromstring(runtime).findall("devices/disk/driver")],
+                         ["vmdk", "qcow2"])
+
+    def test_standalone_qcow2_profile(self):
+        xml = (ROOT / "examples" / MARKER).read_bytes()
+        disk = self.volume / "system.qcow2"
+        def create(*options):
+            subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", *options, disk, "16M"], check=True)
+        create("-b", "system.vmdk", "-F", "vmdk")
+        with self.assertRaisesRegex(ValueError, "standalone"):
+            self.compile(xml)
+        create("-o", f"data_file={self.volume / 'external.raw'}")
+        with self.assertRaisesRegex(ValueError, "QCOW2 features"):
+            self.compile(xml)
+        create()
+        subprocess.run(["qemu-img", "snapshot", "-c", "before", disk], check=True)
+        with self.assertRaisesRegex(ValueError, "standalone"):
+            self.compile(xml)
+        with self.assertRaisesRegex(ValueError, "disk path"):
+            self.compile(xml.replace(b'type="qcow2"', b'type="vmdk"'))
 
     def test_uefi_firmware_and_variables(self):
         firmware = Path("/usr/share/OVMF/OVMF_VARS_4M.fd")
@@ -156,7 +231,7 @@ class PortableDefinitionTests(unittest.TestCase):
             self.assertNotEqual(updated.save_weights, plan.save_weights)
             for invalid in (b"", b"0 512", b"511 512", b"512 " * 100):
                 record.write_bytes(invalid)
-                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "invalid VMDK growth checkpoint"):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "invalid disk growth checkpoint"):
                     disk_growth_plan(self.volume, self.xml, disks)
 
     def test_proportional_rounding(self):

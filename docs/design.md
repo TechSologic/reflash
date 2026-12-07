@@ -11,7 +11,7 @@ The product is a live hypervisor, not an installer or a VM import utility. It mu
 **Agreed requirements**
 
 - Immutable Debian base image on a read-only filesystem; volatile RAM overlay permitted. No persistent operating-system overlay or machine-specific state in the boot filesystem.
-- KVM/QEMU with libvirt; launch existing VM disks directly from a native libvirt domain XML file named `portable-appliance-launcher.xml` at the filesystem root. VMDK is the first supported format, not a permanent restriction.
+- KVM/QEMU with libvirt; launch existing VM disks directly from a native libvirt domain XML file named `portable-appliance-launcher.xml` at the filesystem root. QCOW2 is the default guest disk format. Existing standalone VMDKs remain supported.
 - Support USB flash drives and external SSDs attached by USB, both at boot and after boot. Do not discover or mount internal SATA/NVMe storage automatically.
 - Prefer physical wired Ethernet; Wi-Fi support is mandatory. Recover from changed network hardware and failed saved settings without requiring a rebuilt USB.
 - Reuse the same boot USB across different physical systems; no fixed interface names, disk paths or machine-bound host configuration.
@@ -19,7 +19,7 @@ The product is a live hypervisor, not an installer or a VM import utility. It mu
 - Provide one automated shell build entry point (`./build.sh`) for the generic bootable image; never require manual image assembly or write to physical storage during a build.
 - Release Reflash independently of appliance images and guest applications. Publish it under the GNU Affero General Public License v3.0 only (AGPL-3.0-only).
 
-Reflash runs one x86-64 guest under KVM on Debian 13, with its console on the local monitor, a host-controlled NAT network and writable standalone VMDKs on ext4 or NTFS USB storage. The boot image supports UEFI and legacy BIOS. Physical hardware qualification remains open.
+Reflash runs one x86-64 guest under KVM on Debian 13, with its console on the local monitor, a host-controlled NAT network and writable standalone QCOW2 or VMDK files on ext4 or NTFS USB storage. The boot image supports UEFI and legacy BIOS. Physical hardware qualification remains open.
 
 ## 2. Architecture and filesystem layout
 
@@ -54,8 +54,8 @@ On-disk convention (one discoverable VM definition per eligible filesystem):
 ```text
 APPLIANCE-DATA/                        # Filesystem root
   portable-appliance-launcher.xml      # Native domain XML
-  system.vmdk                          # Existing writable boot disk
-  data.vmdk                            # Optional additional disk
+  system.qcow2                          # Existing writable boot disk
+  data.qcow2                            # Optional additional disk
   firmware-vars.fd                     # Persistent guest UEFI, if needed
 ```
 
@@ -72,8 +72,8 @@ Illustrative definition (prototype, BIOS guest; UEFI uses a tested host-provided
   <os><type arch="x86_64">hvm</type><boot dev="hd"/></os>
   <devices>
     <disk type="file" device="disk">
-      <driver name="qemu" type="vmdk"/>
-      <source file="system.vmdk"/>
+      <driver name="qemu" type="qcow2"/>
+      <source file="system.qcow2"/>
       <target dev="vda" bus="virtio"/>
     </disk>
     <interface type="network">
@@ -88,11 +88,13 @@ Illustrative definition (prototype, BIOS guest; UEFI uses a tested host-provided
 
 The guest UUID and MAC identify this appliance across moves. On startup, the launcher resolves the portable paths, adds host-selected devices and writes the generated XML to `/run/appliance-launcher/<filesystem-uuid>/domain.xml`. It runs `virt-xml-validate` and creates a transient domain with libvirt's `create --validate` operation [3]. The generated XML and domain registration last for the session.
 
-The parser requires a single-file `monolithicSparse` VMDK with no backing chain for the initial writable disk format [4]. A distribution VMDK may be stream-optimized or otherwise unsuitable for direct writes; prepare a compatible runtime disk once during appliance provisioning, never silently convert on boot. Disk image access must be exclusive. Never share one writable VMDK between concurrently running hypervisors. OVF/OVA, VMware VMX and VirtualBox definitions can be generated separately if desired, but are not required by the launcher.
+The parser accepts standalone QCOW2 and single-file `monolithicSparse` VMDK [4]. QCOW2 headers are checked before QEMU sees the image. The supported profile excludes backing chains, external data files, encrypted images, internal snapshots and unknown extensions. A distribution VMDK may be stream-optimized or otherwise unsuitable for direct writes; prepare a compatible runtime disk once during appliance provisioning, never silently convert on boot. Disk image access must be exclusive. Never share one writable guest disk between concurrently running hypervisors. OVF/OVA, VMware VMX and VirtualBox definitions can be generated separately if desired, but are not required by the launcher.
 
 ### Offline disk growth
 
-A standalone writable sparse VMDK allocates storage as the guest writes. The optional `size` attribute on each disk supplies a fixed minimum in binary units or opts it into automatic growth. The launcher consumes this attribute before validating the runtime XML with libvirt. The launcher grows fixed disks first. It subtracts fixed and unsized virtual capacities from 90% of the filesystem total, then assigns the remaining sectors to the auto disks in proportion to their starting virtual capacities. A bounded recovery record preserves those starting sizes across an interrupted multi-disk update. Discovery checks the definition read-only. Before launch, the host grows undersized disks offline using a same-filesystem temporary VMDK, an explicitly typed QEMU conversion and a guest-content comparison [8]. It verifies the target capacity and replaces the original filename before binding it into the domain. The guest handles partition and filesystem expansion. [Per-disk XML and recovery instructions](../README.md#grow-a-vmdk-automatically)
+The optional `size="auto"` on `<memory unit="MiB">` makes its numeric value a minimum. The launcher checks Linux’s `MemAvailable` before mounting the appliance read-write and again after disk preparation, immediately before creating the domain. Automatic RAM leaves 1024 MiB available and caps the guest at 32768 MiB. Fixed RAM keeps the existing 384 MiB reserve. Only the temporary libvirt XML receives the selected size. [Guest RAM configuration](../README.md#size-guest-ram-automatically)
+
+A standalone sparse disk allocates storage as the guest writes. The optional `size` attribute on each disk supplies a fixed minimum in binary units or opts it into automatic growth. The launcher consumes this attribute before validating the runtime XML with libvirt. The launcher grows fixed disks first. It subtracts fixed and unsized virtual capacities from 90% of the filesystem total, then assigns the remaining sectors to the auto disks in proportion to their starting virtual capacities. A bounded recovery record preserves those starting sizes across an interrupted multi-disk update. Discovery checks the definition read-only. Before launch, the host checks and grows standalone QCOW2 in place with explicitly typed QEMU tools. It grows VMDKs offline using a same-filesystem temporary VMDK, an explicitly typed QEMU conversion and a guest-content comparison [8]. It verifies the target capacity and replaces the original filename before binding it into the domain. The guest handles partition and filesystem expansion. [Per-disk XML and recovery instructions](../README.md#grow-an-appliance-disk-automatically)
 
 ## 4. Discovery, hot-plug and VM lifecycle
 
@@ -102,7 +104,7 @@ A standalone writable sparse VMDK allocates storage as the guest writes. The opt
 2. Give wired networking up to 12 seconds to establish a default route. If the host has a Wi-Fi adapter and still lacks an IPv4 or IPv6 default route, show wireless setup on the local console. Wait for a routed connection or the operator's explicit offline choice before starting discovery. A host with no detected wireless adapter continues offline. Apply this sequence once per normal boot, including when an appliance drive is attached during setup.
 3. Enumerate USB partitions in sysfs and read filesystem properties with `udevadm`. Follow partition ancestry to identify USB-attached physical devices, including USB SSDs reporting `RM=0`. Determine eligibility per partition. Exclude boot and EFI filesystems, live-root backing storage, swap and all internal storage; do not exclude eligible partitions solely by parent-device identity.
 4. Mount eligible candidate partitions read-only at the private mount point `/run/appliance-launcher/<filesystem-uuid>/volume`. Use `nodev,nosuid,noexec` with `ro,noload` for ext4 and `ro,norecover` for NTFS-3G. Look for the reserved pathname at the filesystem root. Discovery never repairs a candidate. At launch, a selected NTFS 3.x volume with an open version 1.1 journal and valid boot geometry goes through a read-only `ntfsrecover --no-action --sync` simulation. After a successful simulation, the launcher marks the volume dirty before applying the journal, then checks cluster allocation. A dirty volume with a clean journal goes directly to the allocation check. A strict writable open gates the final repair, which can restore a blank backup boot sector and clear the dirty flag while preserving the Windows short filename setting. Hibernation, fast restart, a failed check or conflicting boot copies during recovery stop launch. [Operator recovery instructions](../README.md#prepare-the-appliance-drive)
-5. Check for the exact case-sensitive root entry `portable-appliance-launcher.xml`. Require a regular file, not a symlink; ignore all other filenames and nested copies. Unmount nonmatching candidate filesystems. Inspect the definition and report candidates to the console/journal. No disk is executed merely because it contains a VMDK. Normal boot and USB attachment automatically start the first eligible appliance that fits the host. Stop scanning for launches while its session is active. Physical attachment authorizes launch. Each guest needs distinct filesystem and domain identifiers, name and MAC address.
+5. Check for the exact case-sensitive root entry `portable-appliance-launcher.xml`. Require a regular file, not a symlink; ignore all other filenames and nested copies. Unmount nonmatching candidate filesystems. Inspect the definition and report candidates to the console/journal. Normal boot and USB attachment automatically start the first eligible appliance that fits the host. Stop scanning for launches while its session is active. Physical attachment authorizes launch. Each guest needs distinct filesystem and domain identifiers, name and MAC address.
 6. Serialize discovery and lifecycle changes and record each guest's mounts and session independently. Revalidate device identity and paths. Only then mount the selected volume read-write and provide the confined QEMU service the necessary access. Ensure selected files and references have not changed between validation and use; production requires robust handling of media/path races.
 7. Start the host-defined NAT network, validate the generated domain XML, apply any requested disk growth, bind the selected files and create the transient domain. Operators use `appliance status` and `appliance stop` for lifecycle management and `virsh console` for the guest serial console.
 8. Monitor guest and storage lifecycle. On orderly stop, request guest shutdown, wait until it is inactive, release locks, flush/unmount selected storage and indicate safe removal. Host shutdown must stop the guest before unmounting. Unexpected unplug is a fault; report it, stop unsafe I/O and require explicit recovery. Do not silently restart a damaged disk or treat an unplug as graceful shutdown.
@@ -140,7 +142,7 @@ For local diagnostics use `appliance-net status`, `nmcli connection show --activ
 | Host vs. guest | KVM/QEMU confinement, AppArmor or equivalent mandatory access controls, non-root QEMU, no privileged passthrough by default |
 | External storage | Read-only discovery, physical attachment authorizes launch, restricted mount scope and exclusive disk use |
 | Guest definition | Strict allowlisted native XML subset, schema validation, bounded resources and host-controlled network/firmware |
-| Guest data | Appliance-specific encryption/integrity; no assumption that a writable VMDK remains signed |
+| Guest data | Appliance-specific encryption/integrity; a release signature covers the distributed disk before guest writes |
 
 Treat every newly attached drive, disk image and XML document as untrusted. A valid libvirt XML document can still request sensitive host resources. Reject host-device passthrough, arbitrary host filesystem sharing, block devices, arbitrary firmware or emulator paths, custom QEMU command-line arguments, external URLs, unapproved namespaces/hooks and unrestricted resource allocation. Parse XML without DTDs or external entities. Resolve paths under the selected filesystem root; reject traversal, symlinks and unexpected file types. Allow only reviewed elements/attributes and values. Reconstruct a sanitized native definition where useful, rather than accepting unknown input. The Python validator uses defusedxml to parse the portable definition and builds the domain XML passed to libvirt.
 
@@ -175,7 +177,7 @@ Reflash uses a separate host boot USB and appliance drive. A distributor may sep
 - Size the appliance filesystem after creating the boot partitions. Its measured capacity is the input to the launcher's 90% automatic growth budget. Allow for actual host filesystem use, other files and temporary copy space.
 - Generate unique per-appliance identity where appropriate for a fresh deployment, install the validated `portable-appliance-launcher.xml` at the root, then flush, unmount and verify boot and data layout. Test the provisioned drive against the same XML and image checks used at unattended startup.
 
-Test the provisioning script on representative hardware. Verify that the drive boots, the appliance filesystem uses the remaining space, and the sparse VMDK can grow to its configured capacity within that filesystem. Check the initial allocation on the host and the usable space inside the guest. Verify that provisioning stops safely on insufficient space and that erasing a drive requires operator confirmation. Guest data must survive reboot and launcher updates.
+Test the provisioning script on representative hardware. Verify that the drive boots, the appliance filesystem uses the remaining space, and the sparse disk can grow to its configured capacity within that filesystem. Check the initial allocation on the host and the usable space inside the guest. Verify that provisioning stops safely on insufficient space and that erasing a drive requires operator confirmation. Guest data must survive reboot and launcher updates.
 
 ## 8. Acceptance criteria and open decisions
 
@@ -209,7 +211,7 @@ These are primary technical references consulted for the design. The specificati
 
 [3] Libvirt virsh manual — `create`, `--validate`, transient domains and lifecycle: https://www.libvirt.org/manpages/virsh.html ; domain XML reference: https://libvirt.org/formatdomain.html
 
-[4] QEMU disk images — VMDK and supported subformats: https://www.qemu.org/docs/master/system/images.html
+[4] QEMU disk images — QCOW2 and VMDK formats: https://www.qemu.org/docs/master/system/images.html
 
 [5] systemd udev — event rules and services via SYSTEMD_WANTS: https://www.freedesktop.org/software/systemd/man/latest/udev.html
 
