@@ -2,6 +2,17 @@
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "$0")" && pwd -P)
+destination=
+if [[ $# == 2 && $1 == --output ]]; then
+    destination=$(realpath -m -- "$2")
+    if [[ -e $destination || -L $2 ]]; then
+        echo "Output directory already exists: $2" >&2
+        exit 1
+    fi
+elif [[ $# != 0 ]]; then
+    echo "Usage: $0 [--output NEW_DIRECTORY]" >&2
+    exit 2
+fi
 # shellcheck source=/dev/null
 . /etc/os-release
 if [[ $EUID != 0 || $ID != debian || ${VERSION_CODENAME:-} != trixie || $(dpkg --print-architecture) != amd64 ]]; then
@@ -52,8 +63,9 @@ grep -q UEFI boot-catalog
 test -s binary/live/filesystem.squashfs
 unsquashfs -s binary/live/filesystem.squashfs >/dev/null
 
-mkdir -p "$repo/dist"
-stage=$(mktemp -d "$repo/dist/.pending.XXXXXXXX")
+release=${destination:-$repo/dist/$(basename "$workspace")}
+mkdir -p -- "$(dirname -- "$release")"
+stage=$(mktemp -d -- "$(dirname -- "$release")/.pending.XXXXXXXX")
 mv "$image" "$stage/"
 cp chroot.packages.live "$stage/packages.txt"
 {
@@ -62,12 +74,12 @@ cp chroot.packages.live "$stage/packages.txt"
     dpkg-query -W live-build debootstrap squashfs-tools xorriso
 } > "$stage/build.txt"
 (cd "$stage" && sha256sum "$image" packages.txt build.txt >SHA256SUMS && sha256sum --check SHA256SUMS)
-release="$repo/dist/$(basename "$workspace")"
 if [[ -n ${SIGNING_KEY:-} ]]; then
     "$repo/scripts/sign-release.sh" "$stage" "$release"
     rm -r -- "$stage"
 else
     chmod 755 "$stage"
-    mv -T "$stage" "$release"
+    mv -T --no-clobber -- "$stage" "$release"
+    [[ ! -d $stage ]] || { echo "Output directory already exists: $release" >&2; exit 1; }
 fi
 echo "Artifacts: $release"

@@ -37,6 +37,7 @@ done
 rm -- verify.gpg
 chmod 755 "$stage"
 chmod 644 -- "$iso" "$iso.asc" SHA256SUMS SHA256SUMS.asc packages.txt build.txt release-key.asc
-mv -T -- "$stage" "$destination"
+mv -T --no-clobber -- "$stage" "$destination"
+[[ ! -d $stage ]] || { echo "Output directory already exists: $destination" >&2; exit 1; }
 trap - EXIT
 echo "Signed release: $destination"

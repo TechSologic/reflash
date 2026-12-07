@@ -212,7 +212,7 @@ sudo apt-get install live-build debootstrap xorriso squashfs-tools dosfstools mt
 sudo ./build.sh
 ```
 
-The script prints the artifact directory under `dist/`. It contains the BIOS/UEFI hybrid ISO, installed package versions, build information and `SHA256SUMS`. Run `sha256sum -c SHA256SUMS` in that directory. A dedicated builder can reuse a root-owned live-build cache directory through `LIVE_BUILD_CACHE`. Maintainers can sign an existing tested build on a separate signing machine or select a build-time key with `SIGNING_KEY`. [Release instructions](docs/releases.md)
+The script prints the artifact directory under `dist/`. To choose a new directory, use `sudo ./build.sh --output PATH`. It contains the BIOS/UEFI hybrid ISO, installed package versions, build information and `SHA256SUMS`. Run `sha256sum -c SHA256SUMS` in that directory. A dedicated builder can reuse a root-owned live-build cache directory through `LIVE_BUILD_CACHE`. Maintainers can sign an existing tested build on a separate signing machine or select a build-time key with `SIGNING_KEY`. [Release instructions](docs/releases.md)
 
 ## Test the launcher
 
