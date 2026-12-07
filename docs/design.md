@@ -4,14 +4,14 @@ Architecture baseline of 1 December 2026, updated 3 December 2026. For installat
 
 ## 1. Purpose and design decisions
 
-The UnoLock Federated Node uses a replaceable Debian boot USB so a host kernel or hypervisor fix can ship independently of the node application. The same host runs other compatible virtual appliances directly from external storage. A single Reflash image can boot different appliances. Each appliance carries its guest operating system, applications and persistent state on its own volume.
+The UnoLock Federated Node uses a replaceable Debian boot USB so a host kernel or hypervisor fix can ship independently of the node application. The same host runs other compatible virtual appliances directly from external storage. Each appliance carries its guest operating system, applications and persistent state on its own volume.
 
 The product is a live hypervisor, not an installer or a VM import utility. It must be possible to shut down an appliance, move its storage to another compatible computer, boot that computer from the same Reflash boot USB and resume operating the existing guest with its persistent state intact. Moving means a cold boot, not live migration or resuming a RAM snapshot.
 
-**Agreed requirements**
+**Requirements**
 
 - Immutable Debian base image on a read-only filesystem; volatile RAM overlay permitted. No persistent operating-system overlay or machine-specific state in the boot filesystem.
-- KVM/QEMU with libvirt; launch existing VM disks directly from a native libvirt domain XML file named `portable-appliance-launcher.xml` at the filesystem root. QCOW2 is the default guest disk format. Existing standalone VMDKs remain supported.
+- KVM/QEMU with libvirt; launch existing VM disks directly from a native libvirt domain XML file named `portable-appliance-launcher.xml` at the filesystem root. QCOW2 is the default guest disk format. Existing standalone VMDKs are supported.
 - Support USB flash drives and external SSDs attached by USB, both at boot and after boot. Do not discover or mount internal SATA/NVMe storage automatically.
 - Prefer physical wired Ethernet; Wi-Fi support is mandatory. Recover from changed network hardware and failed saved settings without requiring a rebuilt USB.
 - Reuse the same boot USB across different physical systems; no fixed interface names, disk paths or machine-bound host configuration.
