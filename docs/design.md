@@ -1,12 +1,12 @@
-# Portable Virtual Appliance Launcher
+# Reflash Security Host
 **Design and development specification**  
-Architecture baseline of 1 December 2026, updated 3 December 2026. For installation and operation see the [launcher guide](../README.md). The [validation record](validation.md) identifies which builds and environments exercised each feature. Section 8 lists production acceptance criteria.
+Architecture baseline of 1 December 2026, updated 3 December 2026. For installation and operation see the [Reflash operator guide](../README.md). The [validation record](validation.md) identifies which builds and environments exercised each feature. Section 8 lists production acceptance criteria.
 
 ## 1. Purpose and design decisions
 
-The UnoLock Federated Node uses a replaceable Debian boot USB so a host kernel or hypervisor fix can ship independently of the node application. The same host runs other compatible virtual appliances directly from external storage. The launcher can boot different appliances from the same host image. Each appliance carries its guest operating system, applications and persistent state on its own volume.
+The UnoLock Federated Node uses a replaceable Debian boot USB so a host kernel or hypervisor fix can ship independently of the node application. The same host runs other compatible virtual appliances directly from external storage. A single Reflash image can boot different appliances. Each appliance carries its guest operating system, applications and persistent state on its own volume.
 
-The product is a live hypervisor, not an installer or a VM import utility. It must be possible to shut down an appliance, move its storage to another compatible computer, boot that computer from the same launcher USB and resume operating the existing guest with its persistent state intact. Moving means a cold boot, not live migration or resuming a RAM snapshot.
+The product is a live hypervisor, not an installer or a VM import utility. It must be possible to shut down an appliance, move its storage to another compatible computer, boot that computer from the same Reflash boot USB and resume operating the existing guest with its persistent state intact. Moving means a cold boot, not live migration or resuming a RAM snapshot.
 
 **Agreed requirements**
 
@@ -17,9 +17,9 @@ The product is a live hypervisor, not an installer or a VM import utility. It mu
 - Reuse the same boot USB across different physical systems; no fixed interface names, disk paths or machine-bound host configuration.
 - Use standard Debian terminal tools and services. Implement the minimum orchestration in shell scripts where practical. No custom GUI, web administration console or interactive menu framework.
 - Provide one automated shell build entry point (`./build.sh`) for the generic bootable image; never require manual image assembly or write to physical storage during a build.
-- Release the launcher independently of appliance images and guest applications. Publish the launcher under the GNU Affero General Public License v3.0 only (AGPL-3.0-only).
+- Release Reflash independently of appliance images and guest applications. Publish it under the GNU Affero General Public License v3.0 only (AGPL-3.0-only).
 
-The current launcher runs one x86-64 guest under KVM on Debian 13, with its console on the local monitor, a host-controlled NAT network and writable standalone VMDKs on ext4 or NTFS USB storage. The boot image supports UEFI and legacy BIOS. Physical hardware qualification remains open.
+Reflash runs one x86-64 guest under KVM on Debian 13, with its console on the local monitor, a host-controlled NAT network and writable standalone VMDKs on ext4 or NTFS USB storage. The boot image supports UEFI and legacy BIOS. Physical hardware qualification remains open.
 
 ## 2. Architecture and filesystem layout
 
@@ -164,11 +164,11 @@ Each appliance manages its own authentication, encryption and software updates. 
 
 The build runs in a new workspace on Debian 13 amd64 and checks the BIOS and UEFI boot entries and compressed root filesystem. The artifact directory contains the hybrid ISO, SHA-256 manifest, source revision and package list. The build records local source modifications in `build.txt`; package inputs can change between builds. A maintainer can sign a tested artifact immediately or on a separate signing machine. [Build instructions](../README.md#build-from-source) · [Signing and release verification](releases.md)
 
-The integration tests boot the built image with disposable USB storage. Use the launcher's maintenance commands to test guest creation, shutdown and safe removal through the same validation and mount handling used in normal operation. [Runtime commands](../README.md#maintenance-console) · [Test commands](../README.md#test-the-launcher)
+The integration tests boot the built image with disposable USB storage. Use the launcher's maintenance commands to test guest creation, shutdown and safe removal through the same validation and mount handling used in normal operation. [Runtime commands](../README.md#maintenance-console) · [Test commands](../README.md#test-reflash)
 
 ### Distributor option for a combined boot and appliance drive
 
-The launcher ships a two-drive workflow. A distributor may separately implement provisioning that combines a verified launcher release and a verified appliance image on one drive. The operator selects an external USB flash drive or SSD. The script allocates the required boot area and uses the remainder for the appliance filesystem. The logical layout is boot plus data; the exact partition table may require an additional EFI partition or other boot metadata. Preserve the immutable host boot design and the existing root-level discovery contract. Do not introduce a special discovery mode or advertise this as a separate generic launcher feature.
+Reflash uses a separate host boot USB and appliance drive. A distributor may separately implement provisioning that combines a verified Reflash release and a verified appliance image on one drive. The operator selects an external USB flash drive or SSD. The script allocates the required boot area and uses the remainder for the appliance filesystem. The logical layout is boot plus data; the exact partition table may require an additional EFI partition or other boot metadata. Preserve the immutable host boot design and the existing root-level discovery contract. Do not introduce a special discovery mode or advertise this as a separate generic launcher feature.
 
 - Preflight the destination with standard Debian tools; identify the actual device by stable identity and display size/model. Refuse the running system disk, mounted/in-use devices, or insufficient capacity. Default to a non-writing plan and require explicit confirmation before erasing the selected device. Recheck identity immediately before writes. Verify release integrity before destructive operations.
 - Create the boot layout from the verified release, preserve alignment and boot metadata, and format the remaining space as the appliance filesystem (ext4 initially). The exact mechanism for extending or partitioning the hybrid image must be tested on UEFI and, where supported, legacy BIOS. Routine launcher upgrades must never re-run this destructive provisioning operation.
@@ -195,7 +195,7 @@ Test the provisioning script on representative hardware. Verify that the drive b
 | Production trust | Tampered boot root/config fails verification; guest definitions and disk paths remain confined during unattended startup; QEMU confinement and local auth tested. |
 | Appliance integration | A test guest establishes an outbound connection through NAT. After an orderly restart, its data persists and its configured administrator unlock still protects that data. |
 
-**Open decisions before production:** final project name; tested hardware and firmware list; broader guest CPU/firmware compatibility testing; portable trust enrollment and signing-key distribution; secure optional network-profile storage; exact filesystem/mount and power-loss recovery strategy; handling encrypted external media; production verified-boot implementation (including key enrollment and Secure Boot compatibility); release/update and rollback process; optional additional disk formats and external non-USB transport support.
+**Open decisions before production:** tested hardware and firmware list; broader guest CPU/firmware compatibility testing; portable trust enrollment and signing-key distribution; secure optional network-profile storage; exact filesystem/mount and power-loss recovery strategy; handling encrypted external media; production verified-boot implementation (including key enrollment and Secure Boot compatibility); release/update and rollback process; optional additional disk formats and external non-USB transport support.
 
 **Definition of first milestone:** an automated `./build.sh` produces the image for a single bootable Debian USB running a known test VMDK directly from an external SSD, with a standard Debian console, Ethernet-first networking, working Wi-Fi fallback and successful cold/hot discovery. The image is read-only at its base and resets at reboot. It is not yet a hardened security appliance. Treat each acceptance test as unverified until executed and recorded.
 

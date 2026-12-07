@@ -1,4 +1,6 @@
-# Development image validation
+# Reflash Security Host validation
+
+Builds tested before the project was renamed retain their original filenames and checksums below. For commands to test the current image, see the [Reflash guide](../README.md#test-reflash).
 
 ## Windows NTFS journal replay
 
@@ -172,4 +174,4 @@ In both slow Intel simulations, Debian initially timed out waiting for its EFI p
 
 During host poweroff, Debian reported that the read-only live medium and its loop device were busy. The appliance volume had already been released in the two-host portability trial.
 
-These alpha.1 trials used local console approval. Current builds automatically start an eligible appliance on normal boot. Boot with `appliance.maintenance` to select it manually. The [test instructions](../README.md#test-the-launcher) cover the VM harnesses. Physical hardware qualification and production verification of the complete boot chain remain open.
+These alpha.1 trials used local console approval. Current builds automatically start an eligible appliance on normal boot. Boot with `appliance.maintenance` to select it manually. The [test instructions](../README.md#test-reflash) cover the VM harnesses. Physical hardware qualification and production verification of the complete boot chain remain open.

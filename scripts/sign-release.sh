@@ -14,7 +14,11 @@ if [[ -e $destination || -L $2 ]]; then
 fi
 stage=$(mktemp -d -- "$(dirname -- "$destination")/.pending-signature.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-iso=portable-appliance-launcher-amd64.hybrid.iso
+iso=reflash-amd64.hybrid.iso
+# Keep the original ISO filename when signing a pre-Reflash manifest.
+if [[ ! -e $source_dir/$iso && -f $source_dir/portable-appliance-launcher-amd64.hybrid.iso ]]; then
+    iso=portable-appliance-launcher-amd64.hybrid.iso
+fi
 cd "$stage"
 for asset in "$iso" packages.txt build.txt SHA256SUMS; do
     cp --reflink=auto -- "$source_dir/$asset" .

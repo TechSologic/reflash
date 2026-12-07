@@ -54,7 +54,7 @@ def test_routes(vm, monitor):
     vm.send(password + "\r")
     vm.expect_exact("Deactivate", timeout=45)
     vm.send("\x1b")
-    vm.expect(r"root@portable-launcher[^\r\n]+#")
+    vm.expect(r"root@(?:reflash|portable-launcher)[^\r\n]+#")
     guest_command(vm, 'test "$(nmcli -g GENERAL.CONNECTION device show wlan0)" = Launcher-Test')
     guest_command(vm, "test -n \"$(ip -4 route show default | grep 'dev wlan0')\" && "
                       "wired=$(ip -4 route get 198.51.100.1 | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p') && "

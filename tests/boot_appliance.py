@@ -58,7 +58,7 @@ def exercise(vm, fsid, digest, *, identity, mac, password, server, markers):
     if server.token not in response:
         raise RuntimeError("outbound HTTP probe returned an unexpected value")
     vm.send("\x1d")
-    vm.expect(r"root@portable-launcher[^\r\n]+#")
+    vm.expect(r"root@(?:reflash|portable-launcher)[^\r\n]+#")
     result = guest_command(vm, "appliance stop")
     if "Safe to remove" not in result:
         raise RuntimeError("launcher did not confirm safe removal")

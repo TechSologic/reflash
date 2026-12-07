@@ -15,5 +15,5 @@ EOF
 rm -f /etc/libvirt/qemu/networks/autostart/default.xml
 : > /etc/machine-id
 printf 'RESUME=none\n' > /etc/initramfs-tools/conf.d/resume
-printf 'portable-launcher\n' > /etc/hostname
+printf 'reflash\n' > /etc/hostname
 update-initramfs -u -k all

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="800" height="600" viewBox="0 0 800 600">
+  <title>Reflash Security Host</title>
+  <image width="800" height="600" xlink:href="usb-modules.png"/>
+  <g font-family="DejaVu Sans" font-weight="bold" fill="#f1f5f7">
+    <text x="508" y="133" font-size="54">Reflash</text>
+    <text x="509" y="178" font-size="28" fill="#74e7ee">Security Host</text>
+  </g>
+</svg>

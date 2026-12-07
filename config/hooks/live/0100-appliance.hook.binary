@@ -1,5 +1,16 @@
 #!/bin/sh
 set -eu
+# Both bootloaders read their background from the ISO at their native menu resolution.
+artwork=../config/artwork/boot-menu.svg
+rsvg-convert --width 800 --height 600 --output boot/grub/splash.png "$artwork"
+rsvg-convert --width 640 --height 480 --output isolinux/splash.png "$artwork"
+
+# Keep the generated kernel paths, boot arguments, and L shortcut for the default entry.
+sed -i 's/menuentry "Live system (amd64)"/menuentry "Launch appliance"/
+        s/menuentry "Live system (amd64 fail-safe mode)"/menuentry "Launch appliance (fail-safe mode)"/' boot/grub/grub.cfg
+sed -i 's/menu label \^Live system (amd64)/menu label ^Launch appliance/
+        s/menu label Live system (amd64 fail-safe mode)/menu label Launch appliance (fail-safe mode)/' isolinux/live.cfg
+
 # Debian's ISOLINUX menu waits indefinitely by default.
 sed -i '1i serial 0 115200' isolinux/isolinux.cfg
 sed -i 's/^timeout .*/timeout 50/' isolinux/isolinux.cfg

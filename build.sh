@@ -19,7 +19,7 @@ if [[ $EUID != 0 || $ID != debian || ${VERSION_CODENAME:-} != trixie || $(dpkg -
     echo "Run as root in a dedicated Debian 13 amd64 build environment." >&2
     exit 1
 fi
-for tool in lb debootstrap xorriso unsquashfs git sha256sum cc; do
+for tool in lb debootstrap xorriso unsquashfs git sha256sum cc rsvg-convert; do
     command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }
 done
 git_source=(git -c "safe.directory=$repo" -C "$repo")
@@ -28,7 +28,7 @@ if [[ -n $("${git_source[@]}" status --porcelain --untracked-files=normal) ]]; t
     revision="$revision (working tree modified)"
 fi
 
-workspace=$(mktemp -d /var/tmp/portable-appliance-build.XXXXXXXX)
+workspace=$(mktemp -d /var/tmp/reflash-build.XXXXXXXX)
 echo "Build workspace: $workspace"
 cd "$workspace"
 trap 'echo "Build failed. Inspect the workspace at $workspace" >&2' ERR
@@ -42,7 +42,7 @@ fi
 cmdline="boot=live noautologin quiet nopersistence noresume systemd.gpt_auto=0 systemd.swap=0"
 lb config --ignore-system-defaults --distribution trixie --architecture amd64 \
     --binary-image iso-hybrid --bootloaders "syslinux grub-efi" \
-    --image-name portable-appliance-launcher --iso-volume PAL_LIVE \
+    --image-name reflash --iso-volume PAL_LIVE --iso-application "Reflash Security Host" \
     --archive-areas "main non-free-firmware" --debian-installer none \
     --bootappend-live "$cmdline" --bootappend-live-failsafe "$cmdline" \
     --mirror-bootstrap https://deb.debian.org/debian \
@@ -54,7 +54,7 @@ tar -C "$repo/config" --exclude=__pycache__ -cf - . | tar -C config -xf -
 cc -O2 -Wall -Wextra -Werror -o config/includes.chroot/usr/local/lib/appliance_launcher/ntfs-repair \
     "$repo/src/ntfs-repair.c" -lntfs-3g
 lb build 2>&1 | tee build.log
-image=portable-appliance-launcher-amd64.hybrid.iso
+image=reflash-amd64.hybrid.iso
 test -s "$image"
 test -s chroot.packages.live
 xorriso -indev "$image" -report_el_torito plain >boot-catalog 2>/dev/null
