@@ -117,7 +117,7 @@ The setting travels with the appliance. Moving it to a smaller PC can reduce the
 
 ### Grow an appliance disk automatically
 
-The current UnoLock ZIP starts with a 20 GiB disk. To grow it, shut down the guest, back up the appliance drive and edit the existing `<disk>` in `portable-appliance-launcher.xml`. For example, add `size="64GiB"` for a fixed minimum or `size="auto"` to share the drive's capacity. Use the QCOW2-capable boot ISO from the same download set. Older builds supported VMDK only, with per-disk sizing introduced in `per-disk-growth-20261202`. [QCOW2 validation](docs/validation.md#qcow2-disk-sizing) · [Earlier VMDK builds](docs/validation.md#disk-sizing-compatibility)
+The UnoLock ZIP starts with a 20 GiB disk. To grow it, shut down the guest, back up the appliance drive and edit the `<disk>` in `portable-appliance-launcher.xml`. For example, add `size="64GiB"` for a fixed minimum or `size="auto"` to share the drive's capacity. Use the QCOW2-capable boot ISO from the same download set. [QCOW2 validation](docs/validation.md#qcow2-disk-sizing)
 
 For a three-disk appliance, place the following entries inside `<devices>`.
 
