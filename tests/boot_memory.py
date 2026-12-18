@@ -38,6 +38,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path)
     parser.add_argument("appliance_zip", type=Path)
+    parser.add_argument("--filesystem", choices=("ext4", "ntfs", "fat32"), default="ext4")
+    parser.add_argument("--emulate-host", action="store_true", help="simulate AMD virtualization extensions")
     parser.add_argument("--host-mib", type=int, default=8192)
     parser.add_argument("--expect-shortfall", action="store_true")
     args = parser.parse_args()
@@ -49,12 +51,13 @@ def main():
             archive.extractall(files)
         xml = ET.parse(files / MARKER)
         assert xml.find("memory").attrib == {"unit": "MiB", "size": "auto"} and xml.findtext("memory") == "4096"
-        media = appliance_disk(work, "packaged", files=files, extra_mib=384)
+        media = appliance_disk(work, "packaged", files=files, filesystem=args.filesystem, extra_mib=384)
         if args.expect_shortfall:
             with media[0].open("rb") as image:
                 original = hashlib.file_digest(image, "sha256").digest()
         boot(args.iso.resolve(), work, True, media, files / MARKER,
-             partial(check, expect_shortfall=args.expect_shortfall), True, host_memory=args.host_mib)
+             partial(check, expect_shortfall=args.expect_shortfall), True,
+             host_memory=args.host_mib, emulate_host=args.emulate_host)
         if args.expect_shortfall:
             with media[0].open("rb") as image:
                 assert hashlib.file_digest(image, "sha256").digest() == original, "refused appliance drive changed"

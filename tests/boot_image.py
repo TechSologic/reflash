@@ -34,14 +34,21 @@ def appliance_disk(directory, name, files=None, invalid_marker=False, filesystem
     else:
         # Space for guest writes and ext4 metadata beyond the populated files.
         size_mib = sum(f.stat().st_size for f in files.iterdir()) // 1024**2 + extra_mib
+    if filesystem == "fat32":
+        size_mib = max(64, size_mib)  # Keep enough clusters for blkid to identify FAT32.
     image = directory / (name + ".raw")
     with image.open("xb") as disk:
         disk.truncate(size_mib * 1024**2)
-    partition_type = {"ext4": "83", "ntfs": "7"}[filesystem]
+    partition_type = {"ext4": "83", "ntfs": "7", "fat32": "c"}[filesystem]
     subprocess.run(["sfdisk", "--quiet", str(image)], input=f"start=2048,type={partition_type}\n".encode(), check=True)
     if filesystem == "ext4":
         subprocess.run(["mkfs.ext4", "-q", "-F", "-U", fsid, "-b", "4096", "-E", "offset=1048576",
                         "-d", str(files), str(image), str((size_mib - 1) * 256)], check=True)
+    elif filesystem == "fat32":
+        subprocess.run(["mkfs.fat", "-F", "32", "-i", secrets.token_hex(4), "--offset", "2048", image], check=True)
+        subprocess.run(["mcopy", "-i", f"{image}@@1M", "-s", *sorted(files.iterdir()), "::"], check=True)
+        fsid = subprocess.check_output(["blkid", "-p", "-O", "1048576", "-o", "value", "-s", "UUID", image],
+                                       text=True).strip()
     else:
         part = directory / (name + ".ntfs")
         with part.open("xb") as data:
@@ -90,14 +97,16 @@ def qmp(monitor, command, arguments):
 
 
 def boot(iso, directory, cold, external_media=None, definition=None, exercise=None, removable=False,
-         host_memory=3072):
+         host_memory=3072, emulate_host=False):
     external, fsid = external_media or appliance_disk(directory, "external")
     internal, internal_id = appliance_disk(directory, "internal")
     decoy, decoy_id = appliance_disk(directory, "decoy", invalid_marker=True)
     control_hash = hashlib.sha256(internal.read_bytes()).digest()
     monitor = directory / "monitor"
     host_mac = "52:54:00:16:24:35" if cold else "52:54:00:16:24:46"
-    args = ["-enable-kvm", "-cpu", "host", "-machine", "q35" if cold else "pc", "-m", str(host_memory), "-smp", "2",
+    cpu = (["-accel", "tcg,thread=single", "-cpu", "max,vendor=AuthenticAMD,svm=on,npt=off"]
+           if emulate_host else ["-enable-kvm", "-cpu", "host"])
+    args = [*cpu, "-machine", "q35" if cold else "pc", "-m", str(host_memory), "-smp", "2",
             "-no-reboot", "-display", "none", "-serial", "stdio",
             "-qmp", f"unix:{monitor},server=on,wait=off",
             "-device", "qemu-xhci", "-nic", f"user,id=uplink,model=e1000,mac={host_mac}",
@@ -110,7 +119,8 @@ def boot(iso, directory, cold, external_media=None, definition=None, exercise=No
     device = "usb-storage,drive=external,id=testssd,removable=" + ("on" if removable else "off")
     if cold:
         args.extend(["-device", device])
-    vm = pexpect.spawn("qemu-system-x86_64", args, encoding="utf-8", codec_errors="replace", timeout=90)
+    vm = pexpect.spawn("qemu-system-x86_64", args, encoding="utf-8", codec_errors="replace",
+                       timeout=420 if emulate_host else 90)
     try:
         vm.expect_exact("Boot menu")
         vm.send("\x1b")
@@ -161,6 +171,7 @@ def boot(iso, directory, cold, external_media=None, definition=None, exercise=No
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path)
+    parser.add_argument("--filesystem", choices=("ext4", "ntfs", "fat32"), default="ext4")
     args = parser.parse_args()
     iso = args.iso.resolve(strict=True)
     if not iso.is_file() or "," in str(iso):
@@ -168,5 +179,8 @@ if __name__ == "__main__":
     for removable, kind in ((False, "USB SSD"), (True, "USB flash drive")):
         for cold in (False, True):
             with tempfile.TemporaryDirectory(prefix="launcher-test-") as work:
-                boot(iso, Path(work), cold, removable=removable)
+                media = appliance_disk(Path(work), "external", filesystem=args.filesystem)
+                before = hashlib.sha256(media[0].read_bytes()).digest()
+                boot(iso, Path(work), cold, media, removable=removable)
+                assert hashlib.sha256(media[0].read_bytes()).digest() == before, "discovery changed the USB disk"
             print(("Cold" if cold else "Hot-plug") + f" {kind} discovery passed.", flush=True)

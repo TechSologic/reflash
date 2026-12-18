@@ -26,6 +26,11 @@ SYS = Path("/sys/class/block")
 VIRSH = ("virsh", "-c", "qemu:///system")
 WINDOWS_CHECK = "In Windows, run chkdsk X: /f using the appliance drive's letter, then safely eject it."
 NTFS_REPAIR = Path(__file__).with_name("ntfs-repair")
+FILESYSTEM_UUIDS = {
+    "ext4": r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}",
+    "ntfs": r"[0-9A-Fa-f]{16}",
+    "vfat": r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}",
+}
 
 
 class AppliancePaths:
@@ -67,11 +72,12 @@ def usb_partition(entry):
     raw = output("udevadm", "info", "--query=property", "--path", str(path))
     props = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
     filesystem = props.get("ID_FS_TYPE")
-    if filesystem not in ("ext4", "ntfs") or props.get("ID_FS_USAGE") != "filesystem":
+    if filesystem not in FILESYSTEM_UUIDS or props.get("ID_FS_USAGE") != "filesystem":
+        return None
+    if filesystem == "vfat" and props.get("ID_FS_VERSION") != "FAT32":
         return None
     fsid = props.get("ID_FS_UUID", "")
-    pattern = r"[0-9A-Fa-f]{16}" if filesystem == "ntfs" else r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}"
-    if not re.fullmatch(pattern, fsid):
+    if not re.fullmatch(FILESYSTEM_UUIDS[filesystem], fsid):
         return None
     if props.get("ID_PART_ENTRY_TYPE", "").lower() in (
         "0xef", "c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "21686148-6449-6e6f-744e-656564454649",
@@ -199,19 +205,25 @@ def mount_volume(part, volume, readonly):
             require((SYS / Path(part["device"]).name / "ro").read_text().strip() == "0",
                     "The drive reports it is write-protected. Check the drive or adapter for a write-protect switch.")
         mode_error = f'{part["filesystem"]} did not mount in the requested {"read-only" if readonly else "writable"} mode.'
-        if part["filesystem"] == "ntfs":
+        filesystem = part["filesystem"]
+        access = "ro" if readonly else "rw"
+        if filesystem in ("ntfs", "vfat"):
+            qemu = pwd.getpwnam("libvirt-qemu")
+            flags += f",uid={qemu.pw_uid},gid={qemu.pw_gid},fmask=0177,dmask=0077"
+        if filesystem == "ntfs":
             if not readonly:
                 prepare_ntfs(part, device, fd)
-            qemu = pwd.getpwnam("libvirt-qemu")
             # Use host ownership even when the drive carries its own NTFS user mapping.
-            options = (f"{'ro' if readonly else 'rw'},{flags},norecover,usermapping=/dev/null,"
-                       f"uid={qemu.pw_uid},gid={qemu.pw_gid},fmask=0177,dmask=0077,posix_nlink,streams_interface=none")
+            options = f"{access},{flags},norecover,usermapping=/dev/null,posix_nlink,streams_interface=none"
             if readonly:
                 run("ntfs-3g", "-o", options, device, str(volume), pass_fds=(fd,))
             else:
                 mode_error = mount_ntfs_writable(device, volume, options, fd)
         else:
-            access = "ro,noload" if readonly else "rw"
+            if filesystem == "vfat":
+                flags += ",check=s"  # Require exact filename case, including the discovery marker.
+            elif readonly:
+                flags += ",noload"
             # The kernel retains this source name in /proc/mounts. A source
             # named /proc/self/fd/N would resolve to an unrelated drive when
             # NTFS-3G checks mounts in a later process that reuses descriptor N.
@@ -219,7 +231,7 @@ def mount_volume(part, volume, readonly):
             source.unlink(missing_ok=True)
             source.symlink_to(f"/proc/{os.getpid()}/fd/{fd}")
             stack.callback(source.unlink)
-            run("mount", "-n", "-i", "-c", "-t", "ext4", "-o", f"{access},{flags}", str(source), str(volume))
+            run("mount", "-n", "-i", "-c", "-t", filesystem, "-o", f"{access},{flags}", str(source), str(volume))
         try:
             require(mounted().get(str(volume)) == part["number"]
                     and usb_partition(SYS / Path(part["device"]).name) == part, "unexpected mounted device")
@@ -261,7 +273,8 @@ def scan(automatic=False, launch=False):
                 if marker.is_symlink() or not marker.is_file():
                     continue
                 xml, digest = definition_bytes(paths.volume)
-                compile_domain(paths.volume, xml, paths.pinned, lambda handle, dest: None)
+                compile_domain(paths.volume, xml, paths.pinned, lambda handle, dest: None,
+                               fat32=part["filesystem"] == "vfat")
                 print(f'{part["device"]}  {part["uuid"]}  {digest}', flush=True)
             if launch:
                 report("Appliance drive found. Preparing the appliance...")
@@ -354,10 +367,12 @@ def start(part, digest):
     require(re.fullmatch("[a-f0-9]{64}", digest), "expected the SHA-256 printed by appliance scan")
     paths.volume.mkdir(parents=True, exist_ok=True, mode=0o700)
     require(os.access("/dev/kvm", os.R_OK | os.W_OK), "hardware virtualization is unavailable")
+    fat32 = part["filesystem"] == "vfat"
     with read_volume(part, paths.volume):
         xml, seen = definition_bytes(paths.volume)
         require(seen == digest, "definition changed after discovery")
-        _, identity, memory, cpus, _ = compile_domain(paths.volume, xml, paths.pinned, lambda handle, dest: None)
+        _, identity, memory, cpus, _ = compile_domain(paths.volume, xml, paths.pinned,
+                                                     lambda handle, dest: None, fat32=fat32)
     memory.select(available_memory_mib())
     require(cpus <= len(os.sched_getaffinity(0)), "insufficient host vCPUs")
     require(identity not in virsh("list", "--all", "--uuid").splitlines(), "domain UUID is already defined")
@@ -372,15 +387,18 @@ def start(part, digest):
         mount_volume(part, paths.volume, False)
         xml, seen = definition_bytes(paths.volume)
         require(seen == digest, "definition changed while mounting read-write")
-        runtime, _, _, _, growth = compile_domain(paths.volume, xml, paths.pinned, lambda handle, dest: None)
+        runtime, _, _, _, growth = compile_domain(paths.volume, xml, paths.pinned,
+                                                 lambda handle, dest: None, fat32=fat32)
         domain = ET.fromstring(runtime)
         metadata = ET.SubElement(domain, "metadata")
         ET.SubElement(metadata, "{urn:portable-appliance-launcher}session").text = session["token"]
         config = paths.directory / "domain.xml"
         config.write_bytes(ET.tostring(domain))
         run("virt-xml-validate", str(config), "domain")
+        if fat32:
+            report("FAT32 limits each disk file to less than 4 GiB. Use ext4 or NTFS for larger files.")
         grow_disks(paths.volume, growth)
-        compile_domain(paths.volume, xml, paths.pinned, bind_file)
+        compile_domain(paths.volume, xml, paths.pinned, bind_file, fat32=fat32)
         # USB repair and growth can take time. Size the guest from current host RAM.
         available = available_memory_mib()
         ram = memory.select(available)

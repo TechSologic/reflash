@@ -87,6 +87,37 @@ class PortableDefinitionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "4 TiB"):
             self.compile(ET.tostring(domain.getroot()))
 
+    def test_fat32_sparse_disk_and_growth_limit(self):
+        xml = (ROOT / "examples" / MARKER).read_bytes()
+        path = self.volume / "system.qcow2"
+        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", path, "20G"], check=True)
+        runtime, *_, plan = compile_domain(self.volume, xml, self.volume, lambda *_: None, fat32=True)
+        self.assertEqual(plan.targets, {})
+        self.assertEqual(ET.fromstring(runtime).find("devices/disk/driver").get("error_policy"), "stop")
+        self.assertIsNone(ET.fromstring(self.compile(xml)[0]).find("devices/disk/driver").get("error_policy"))
+        with self.assertRaisesRegex(ValueError, "FAT32"):
+            compile_domain(self.volume, xml.replace(b'<disk type=', b'<disk size="32GiB" type='),
+                           self.volume, lambda *_: None, fat32=True)
+
+    def test_fat32_growth_preserves_ratio_on_retry(self):
+        gib = 1024**3
+        disks = {"a.qcow2": (gib, "auto"), "b.vmdk": (2 * gib, "auto")}
+        limit = (4 * gib - 1) * 9 // 5120 * 512
+        half = limit // 1024 * 512  # Round down to a whole sector.
+        fs = SimpleNamespace(f_blocks=64 * gib // 4096, f_frsize=4096)
+        with patch("definition.os.statvfs", return_value=fs):
+            plan = disk_growth_plan(self.volume, self.xml, disks, fat32=True)
+            self.assertEqual(plan.targets, {"a.qcow2": half, "b.vmdk": limit})
+            (self.volume / plan.checkpoint).write_bytes(plan.save_weights)
+            disks["b.vmdk"] = (limit, "auto")
+            retry = disk_growth_plan(self.volume, self.xml, disks, fat32=True)
+            self.assertEqual(retry.targets, {"a.qcow2": half})
+            (self.volume / plan.checkpoint).unlink()
+            disks["a.qcow2"] = (half, "auto")
+            done = disk_growth_plan(self.volume, self.xml, disks, fat32=True)
+            self.assertEqual(done.targets, {})
+            self.assertIsNone(done.checkpoint)
+
     def test_mixed_disks_and_legacy_auto_size(self):
         domain = ET.fromstring(self.xml)
         devices = domain.find("devices")

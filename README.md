@@ -17,7 +17,7 @@ You'll need an x86-64 PC that can boot from USB, with Intel VT-x or AMD-V enable
 
 1. **Get the Reflash ISO.** [Build it from source](#build-from-source) on Debian 13, or [verify a signed ISO](#download-and-verify-the-signed-iso) if one is available. [Reflash releases](https://github.com/TechSologic/reflash/releases)
 2. **Write the boot USB.** Disconnect the appliance drive first. Reflash requires a direct, byte-for-byte write of the ISO to the spare stick. In Rufus, select **Write in DD Image mode**. balenaEtcher writes directly by default. Flashing erases the selected drive. [USB writing instructions](#create-a-bootable-usb)
-3. **Prepare the appliance drive.** With the guest shut down, copy its disks and any UEFI variables file to an ext4 or NTFS partition. Place `portable-appliance-launcher.xml` at the partition root. Use the appliance's supplied XML or adapt the example to match your guest. [Example XML](examples/portable-appliance-launcher.xml) · [Supported disks and drive layout](#prepare-the-appliance-drive) · [UnoLock Flatcar appliance](#unolock-flatcar-appliance)
+3. **Prepare the appliance drive.** With the guest shut down, copy its disks and any UEFI variables file to an ext4, NTFS or [FAT32](#fat32-appliance-drives) partition. Place `portable-appliance-launcher.xml` at the partition root. Use the appliance's supplied XML or adapt the example to match your guest. [Example XML](examples/portable-appliance-launcher.xml) · [Supported disks and drive layout](#prepare-the-appliance-drive) · [UnoLock Flatcar appliance](#unolock-flatcar-appliance)
 4. **Boot the appliance.** Plug in both drives, select the boot USB in the PC's boot menu and let the default entry start. Use Ethernet with a default route for a hands-free boot. If **Wi-Fi setup** appears, connect to a network or type **O** and press **Enter** to continue offline. The guest takes over the monitor and keyboard.
 5. **Shut down before moving.** Shut down from inside the guest. Wait for **Safe to remove** before unplugging the appliance drive. To run it on another compatible PC, power down the host PC and repeat step 4 there with the same two drives.
 
@@ -65,7 +65,7 @@ Keep the previous boot USB until you have checked the guest console and reached 
 
 ## Prepare the appliance drive
 
-Reflash detects ext4 and NTFS appliance partitions automatically. Both use the same XML configuration. The example BIOS appliance has two files at the partition root.
+Reflash detects ext4, NTFS and FAT32 appliance partitions automatically. All three use the same XML configuration. The example BIOS appliance has two files at the partition root.
 
 ```text
 portable-appliance-launcher.xml
@@ -90,6 +90,12 @@ After an unexpected disconnect, plug the NTFS appliance drive back in and leave 
 Safely ejecting the drive after copying is still the best way to finish a transfer. Recovery can restore recorded filesystem changes. Data that never reached the drive can still be lost.
 
 If Reflash asks for a Windows check, connect the drive to Windows and run `chkdsk X: /f` in an Administrator terminal, replacing `X:` with the appliance drive’s letter. If Windows was hibernated with the drive attached, resume that Windows session first. Safely eject the drive before reconnecting it to the host.
+
+### FAT32 appliance drives
+
+Use a FAT32 data partition with a volume ID. Keep the exact spelling and case of the XML and the filenames it references. Reflash skips EFI system partitions and partitions marked bootable. FAT12, FAT16 and exFAT are unsupported. The boot USB still requires a direct ISO write.
+
+**Each file must stay below 4 GiB** (4,294,967,295 bytes maximum). A sparse QCOW2 or VMDK can start small and grow as the guest writes. For example, the UnoLock appliance starts with a 20 GiB virtual disk. Use ext4 or NTFS for a long-running node so its disk file can grow past the FAT32 limit. On FAT32, a disk write error pauses the guest even if the partition has free space.
 
 ### UnoLock Flatcar appliance
 
@@ -141,7 +147,9 @@ For a three-disk appliance, place the following entries inside `<devices>`.
 
 Reflash grows fixed-size disks first. Fixed minima accept positive whole numbers in `MiB`, `GiB`, or `TiB`. Omitting a disk's size setting preserves its capacity. If you move a setting from an earlier XML definition, remove the old `<metadata><storage><disk>` entry for that target.
 
-The appliance's shared budget for automatic growth is **90% of the total capacity of the ext4 or NTFS filesystem holding its disks**. Reflash deducts the final virtual capacities of fixed and unsized disks. It divides the remainder among the `auto` disks in proportion to their current virtual capacities, rounding to 512-byte sectors. For example, on a 100 GiB filesystem with a 30 GiB fixed disk, 10 GiB and 20 GiB auto disks grow to **20 GiB and 40 GiB**. If the existing and fixed disks already consume the budget, automatic growth stops. Reflash supports QCOW2 virtual capacities up to 4 TiB. Each grown VMDK and its metadata must fit within the 2 TiB single-extent limit. Actual USB space is consumed as data is written and is shared with other files.
+The appliance's shared budget for automatic growth is **90% of the total capacity of the filesystem holding its disks**. Reflash deducts the final virtual capacities of fixed and unsized disks. It divides the remainder among the `auto` disks in proportion to their current virtual capacities, rounding to 512-byte sectors. For example, on a 100 GiB filesystem with a 30 GiB fixed disk, 10 GiB and 20 GiB auto disks grow to **20 GiB and 40 GiB**. If the existing and fixed disks already consume the budget, automatic growth stops. Reflash supports QCOW2 virtual capacities up to 4 TiB. Each grown VMDK and its metadata must fit within the 2 TiB single-extent limit. Actual USB space is consumed as data is written and is shared with other files.
+
+On FAT32, Reflash also limits new growth to 90% of the per-file maximum (about 3.6 GiB) to leave space for image metadata. It scales automatic targets together to preserve their proportions and rejects fixed increases beyond that limit. Existing larger virtual disks keep their capacity. The limit on actual file size still applies.
 
 On the next launch, the host checks the current virtual capacity. For QCOW2, Reflash checks the disk, grows its virtual capacity in place with the guest stopped, and checks it again before launch. For VMDK, it makes a sparse copy on the same USB filesystem, compares the guest-visible contents, and replaces the VMDK at its original filename before starting the guest. Allow free space for a second copy of the disk's used data and its VMDK metadata. Keep the drive connected until startup finishes. If you applied special permissions or NTFS compression to the individual USB file, check those settings on the replacement. Later launches skip the copy once the target is met. Lowering or removing the setting never shrinks a disk.
 
@@ -189,7 +197,7 @@ To see the NTFS driver's reason on an older boot USB, edit its normal boot entry
 
 | What you see | What to check |
 | --- | --- |
-| **Waiting for an appliance drive** stays on screen | Confirm that the data drive is attached by USB and has an ext4 or NTFS **partition** with the XML at its root. Check the scan output for a device-specific validation error. Reflash skips partitions that are already mounted. |
+| **Waiting for an appliance drive** stays on screen | Confirm that the data drive is attached by USB and has an ext4, NTFS or FAT32 **partition** with the XML at its root. Check the scan output for a device-specific validation error. Reflash skips partitions that are already mounted. |
 | **NTFS diagnostic complete** with `Volume Flags: 0x0080` | The diagnostic boot image stops after reading the drive. This flag means Windows disabled short filename creation. Write the updated normal Reflash image to the **boot USB** in **DD Image mode**, then boot with the existing appliance drive connected. [Tested image and checksum](docs/validation.md#windows-short-filename-setting-on-ntfs) |
 | **Volume could not be mounted in the requested mode** after the drive was found | Earlier images show this message for several causes. The updated host displays the driver's reason. For **Windows hibernation** or **metadata cached by Windows**, reconnect the appliance drive to the Windows PC that last used it, resume the session if needed, and use **Safely Remove Hardware**. Wait for Windows to confirm removal before retrying. For **write-protected**, check the drive or adapter for a lock switch. [Tested image and checksum](docs/validation.md#read-only-appliance-drive-at-startup) |
 | **The disk contains an unclean file system** on an older boot USB | Update the boot USB in **DD Image mode**. The updated host can replay an open Windows NTFS journal automatically. If it reports **NTFS journal recovery stopped**, follow the Windows check instructions above. [Tested image and checksum](docs/validation.md#windows-ntfs-journal-replay) |
@@ -249,7 +257,9 @@ The `boot_image.py` test boots the BIOS image in maintenance mode four times. It
 
 With `ntfs-3g` installed on the test host, run `python3 tests/boot_ntfs.py PATH_TO_ISO` to check read-only discovery, recovery of a Windows-formatted USB disconnected during writes, recovery of a dirty compressed NTFS drive, and refusal of hibernated volumes, inconsistent allocation maps and damaged journals. Run `python3 tests/boot_network_startup.py PATH_TO_ISO ntfs-recovery` to check the local screen while waiting for a USB drive and automatically starting its appliance after recovery. The guest portability test below also accepts `--filesystem ntfs`.
 
-Run `python3 tests/boot_disk_growth.py PATH_TO_ISO ext4` and repeat with `ntfs` to check a four-disk appliance on virtual USB storage. The test verifies read-only discovery, fixed-first growth, proportional auto sizes, an unsized disk, guest data and a repeat launch. The QCOW2 test restarts the host after interrupting a multi-disk resize. Add `--format vmdk` for the legacy format and its ext4 out-of-space recovery test.
+For FAT32 tests, install `dosfstools` and `mtools` on the test host. Run `python3 tests/boot_network_startup.py PATH_TO_ISO fat32 --emulate-host` to hot-plug a FAT32 appliance and verify its guest QR on the local display. The discovery, UnoLock pair and guest portability tests accept `--filesystem fat32`. The pair test also accepts `--emulate-host` if nested KVM is unavailable.
+
+Run `python3 tests/boot_disk_growth.py PATH_TO_ISO ext4` and repeat with `ntfs` and `fat32` to check a four-disk appliance on virtual USB storage. The test verifies read-only discovery, fixed-first growth, proportional auto sizes, an unsized disk, guest data and a repeat launch. The QCOW2 test restarts the host after interrupting a multi-disk resize. Add `--format vmdk` for the legacy format and its ext4 out-of-space recovery test.
 
 To test network failover, run `python3 tests/boot_network.py PATH_TO_ISO` on the same test host. The disposable Reflash VM installs access-point tools into RAM from the Debian repositories and uses the interactive `appliance-net wifi` command with two simulated radios to establish WPA2, resolve a test hostname, switch routes on cable removal and reconnection, and clear its Wi-Fi profile.
 

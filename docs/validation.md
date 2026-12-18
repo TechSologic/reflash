@@ -2,6 +2,18 @@
 
 Builds tested before the project was renamed retain their original filenames and checksums below. For commands to test the current image, see the [Reflash guide](../README.md#test-reflash).
 
+## FAT32 appliance drives
+
+The Reflash ISO bundled with UnoLock 2.0.42.20261217 (`eec196464690c28ba72e17b64d9c66132d6302e0ac66064e42d72167b82caa57`) could mount a virtual FAT32 USB partition manually and read its root XML. Udev reported `vfat`, `FAT32` and `AB12-CD34`. The USB rule omitted that type and `appliance scan` returned no candidate.
+
+The unsigned `reflash-fat32-20261217` ISO has SHA-256 `9686e87f6f92889445f68ca601fd59a32d2b3f569956d2d9501dc08bdc86b293`. [Discovery](../tests/boot_image.py) found the expected XML digest on FAT32 USB SSDs and removable flash drives connected before boot and after startup. Discovery and a rejected launch left the USB and internal control images byte-identical.
+
+In [normal boot](../tests/boot_network_startup.py) on an emulated AMD host, Reflash started the hot-plugged FAT32 appliance and the test decoded its guest QR on the local monitor. After the launcher released the drive, a read-only remount confirmed the guest's unique write to sector 1 of the QCOW2.
+
+The [four-disk tests](../tests/boot_disk_growth.py) passed with QCOW2 and VMDK on FAT32, including a new host boot after an interrupted QCOW2 resize, data checks and repeat launches. On a separate 6 GiB virtual FAT32 drive, automatic growth stopped at 3,865,470,464 bytes. A fixed increase to 4 GiB was refused. The ext4 and NTFS QCOW2 regression tests and 26 unit tests passed.
+
+The [packaged appliance test](../tests/boot_memory.py) used the original 2.0.42.20261217 ZIP (`955a6ed5ba31804b599ecbd88c31171e4bcfb7296dda9b38a3d6d8d720118c81`) on FAT32. An emulated AMD host launched the UEFI guest with 6508 MiB RAM and released the drive. In a separate test with software CPU emulation for the guest, its console reached Linux 6.12.121. These tests used virtual USB drives. During development, native nested KVM under WSL paused at entry with hardware error `0x7` on both FAT32 and ext4.
+
 ## Automatic guest RAM
 
 The `reflash-auto-ram-20261206` ISO has SHA-256 `c84c8cac98d8975ecf8ae3a6f3d679680ecea78a56833f1b79bd55d9daf31d6c`. The matching UnoLock ZIP has SHA-256 `0f844e7d1020fc8700324295ac69f24c7864e30878abcfaee63261f6f2ec6e7e`. It requests a 4096 MiB minimum. The QCOW2, firmware variables, guest UUID and MAC match the preceding internal ZIP.

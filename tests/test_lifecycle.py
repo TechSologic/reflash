@@ -34,8 +34,33 @@ class TransientDomainTests(unittest.TestCase):
 
 
 class ApplianceSelectionTests(unittest.TestCase):
+    def test_fat32_partition_identity(self):
+        with tempfile.TemporaryDirectory() as work:
+            entry = Path(work) / "usb1/block/sda/sda1"
+            (entry / "holders").mkdir(parents=True)
+            (entry / "partition").touch()
+            (entry / "dev").write_text("8:1")
+            (entry.parent / "diskseq").write_text("12")
+            props = dict(ID_FS_USAGE="filesystem", ID_FS_TYPE="vfat", ID_FS_VERSION="FAT32",
+                         ID_FS_UUID="04AB-123C", ID_PART_ENTRY_TYPE="0xc")
+
+            def probe(**changes):
+                info = "\n".join(f"{k}={v}" for k, v in (props | changes).items())
+                with patch.object(launcher, "output", return_value=info):
+                    return launcher.usb_partition(entry)
+
+            self.assertEqual(probe(), dict(device="/dev/sda1", number="8:1", diskseq="12",
+                                           filesystem="vfat", uuid="04AB-123C"))
+            for invalid in (dict(ID_FS_TYPE="exfat"), dict(ID_FS_VERSION="FAT16"), dict(ID_FS_VERSION="FAT12"),
+                            dict(ID_FS_VERSION=""), dict(ID_FS_UUID=""), dict(ID_FS_UUID="../04AB-123C"),
+                            dict(ID_FS_UUID="04AB123C"), dict(ID_PART_ENTRY_FLAGS="0x80"),
+                            dict(ID_PART_ENTRY_TYPE="0xef"),
+                            dict(ID_PART_ENTRY_TYPE="c12a7328-f81f-11d2-ba4b-00a0c93ec93b")):
+                with self.subTest(properties=invalid):
+                    self.assertIsNone(probe(**invalid))
+
     def test_discovery_continues_after_a_rejected_guest(self):
-        parts = [dict(uuid=name, number=f"8:{n}", diskseq="123", device=f"/dev/test{n}")
+        parts = [dict(uuid=name, filesystem="ext4", number=f"8:{n}", diskseq="123", device=f"/dev/test{n}")
                  for n, name in enumerate(("first", "second", "third", "released"), start=1)]
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

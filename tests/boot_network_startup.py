@@ -1,5 +1,6 @@
 """Exercise normal boot through the physical keyboard, with a disposable AP and appliance."""
 import argparse
+import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
@@ -22,9 +23,10 @@ def key(monitor, code):
 
 
 def test(iso, directory, mode, tools_iso, emulate_host):
-    recovery = mode == "ntfs-recovery"
-    disk, _, payload = fixture(directory, "network-test", "ntfs" if recovery else "ext4",
-                               boot_sector(directory), dirty_ntfs=recovery)
+    hotplug = mode in ("ntfs-recovery", "fat32")
+    filesystem = {"ntfs-recovery": "ntfs", "fat32": "fat32"}.get(mode, "ext4")
+    disk, record, payload = fixture(directory, "network-test", filesystem,
+                               boot_sector(directory), dirty_ntfs=mode == "ntfs-recovery")
     monitor = directory / "monitor"
     cpu = (["-accel", "tcg,thread=single", "-cpu", "max,vendor=AuthenticAMD,svm=on,npt=off"]
            if emulate_host else ["-enable-kvm", "-cpu", "host"])
@@ -34,7 +36,7 @@ def test(iso, directory, mode, tools_iso, emulate_host):
             "-drive", f"if=none,id=boot,file={iso},format=raw,readonly=on",
             "-device", "usb-storage,drive=boot,removable=on,bootindex=1",
             "-drive", f"if=none,id=ssd,file={disk},format=raw"]
-    if mode != "skip" and not recovery:
+    if mode != "skip" and not hotplug:
         args += ["-device", "usb-storage,drive=ssd"]
     if mode == "wifi":
         args += ["-cdrom", str(tools_iso)]
@@ -44,17 +46,18 @@ def test(iso, directory, mode, tools_iso, emulate_host):
         vm.send("\x1b")
         vm.expect_exact("boot:")
         # The diagnostic shell is on a separate serial port from the boot UI.
-        radio = "" if mode == "no-radio" or recovery else " modules_load=mac80211_hwsim"
+        radio = "" if mode == "no-radio" or hotplug else " modules_load=mac80211_hwsim"
         vm.sendline("live-amd64 systemd.debug_shell=ttyS0 console=tty0" + radio)
         vm.expect(r"root@[^\r\n]+#|:/#|~#|/ #")
         guest_command(vm, "stty -echo")
-        if recovery:
+        if hotplug:
             wait_for(vm, "grep -aq 'Waiting for an appliance drive' /dev/vcs1")
             guest_command(vm, "grep -aq 'Searching for an appliance drive' /dev/vcs1 && "
                               'test "$(cat /sys/class/tty/tty0/active)" = tty1')
             qmp(monitor, "device_add", {"driver": "usb-storage", "drive": "ssd"})
             wait_for(vm, "virsh domid network-test >/dev/null 2>&1")
-            for message in ("Appliance drive found", "marked dirty", "dirty flag was cleared", "Starting the appliance"):
+            checks = ("FAT32 limits",) if mode == "fat32" else ("marked dirty", "dirty flag was cleared")
+            for message in ("Appliance drive found", *checks, "Starting the appliance"):
                 guest_command(vm, f"grep -aFq '{message}' /dev/vcs1")
         if mode in ("wifi", "skip"):
             wait_for(vm, "grep -aq 'choose a Wi-Fi network' /dev/vcs3 && "
@@ -109,6 +112,14 @@ def test(iso, directory, mode, tools_iso, emulate_host):
                 time.sleep(2)
             else:
                 raise RuntimeError("guest QR did not appear on the host screen")
+            if mode == "fat32":
+                # The disposable guest writes its boot record to sector 1 before showing the QR.
+                digest = hashlib.sha256(record).hexdigest()
+                guest_command(vm, 'dev=/dev/block/$(findmnt -rn -o MAJ:MIN -T /run/appliance-launcher/*/volume) && '
+                              'virsh destroy network-test && '
+                              'appliance maintain && mount -t vfat -o ro "$dev" /mnt && '
+                              'qemu-img dd -f qcow2 if=/mnt/system.qcow2 of=/run/record bs=512 skip=1 count=2 && '
+                              f'echo "{digest}  /run/record" | sha256sum -c - && umount /mnt')
     finally:
         vm.close(force=True)
 
@@ -116,7 +127,7 @@ def test(iso, directory, mode, tools_iso, emulate_host):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path)
-    parser.add_argument("mode", choices=["wired", "wifi", "skip", "no-radio", "ntfs-recovery"])
+    parser.add_argument("mode", choices=["wired", "wifi", "skip", "no-radio", "ntfs-recovery", "fat32"])
     parser.add_argument("--ap-tools", type=Path, help="ISO containing Debian 13 amd64 hostapd and iw .debs")
     parser.add_argument("--emulate-host", action="store_true", help="emulate AMD SVM and decode the guest QR")
     args = parser.parse_args()

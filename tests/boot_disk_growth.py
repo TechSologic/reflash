@@ -122,8 +122,11 @@ growth.grow_disks(volume, plan)
         cmd('virsh destroy example-appliance && appliance maintain')
         second = cmd(f'appliance start {fsid} {digest}')
         assert "Growing " not in second, second
-        cmd(f'test "$(stat -c %i "$vol"/*.{fmt})" = "$inodes" && virsh destroy example-appliance && appliance maintain')
-        mount = "ntfs-3g -o ro" if filesystem == "ntfs" else "mount -o ro,noload"
+        # FAT assigns new inode numbers on each mount.
+        if filesystem != "fat32":
+            cmd(f'test "$(stat -c %i "$vol"/*.{fmt})" = "$inodes"')
+        cmd('virsh destroy example-appliance && appliance maintain')
+        mount = {"ntfs": "ntfs-3g -o ro", "ext4": "mount -o ro,noload", "fat32": "mount -o ro"}[filesystem]
         cmd(f'{mount} /dev/disk/by-uuid/{fsid} /mnt && '
             f'qemu-io -r -f {fmt} -c "read -P 0xa3 8388096 512" -c "read -P 0 $((system-512)) 512" /mnt/system.{fmt} && '
             f'qemu-io -r -f {fmt} -c "read -P 0xb4 0 6M" /mnt/archive.{fmt} && '
@@ -136,7 +139,7 @@ growth.grow_disks(volume, plan)
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path)
-    parser.add_argument("filesystem", choices=("ext4", "ntfs"))
+    parser.add_argument("filesystem", choices=("ext4", "ntfs", "fat32"))
     parser.add_argument("--format", choices=("qcow2", "vmdk"), default="qcow2")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="launcher-growth-") as work:

@@ -18,6 +18,8 @@ MAX_MEMORY_MIB = 32768
 NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}"
 NS = "{urn:portable-appliance-launcher}"
 MAX_DISK_BYTES = 4 * 1024**4
+# Leave the same 10% margin for image metadata as for filesystem capacity.
+FAT32_GROWTH_SECTORS = (2**32 - 1) * 9 // (10 * 512)
 # A monolithicSparse grain table stores file offsets in 32-bit sectors.
 MAX_EXTENT_BYTES = 2**32 * 512
 
@@ -183,8 +185,11 @@ class GrowthPlan:
     save_weights: bytes | None = None
 
 
-def proportional_targets(sizes, budget_sectors):
+def proportional_targets(sizes, budget_sectors, *, fat32=False):
     total = sum(sizes.values())
+    if fat32:
+        # Limit the largest share while preserving the ratio, including on retry.
+        budget_sectors = min(budget_sectors, FAT32_GROWTH_SECTORS * total // max(sizes.values()))
     if budget_sectors * 512 <= total:
         return sizes.copy()
     shares = {}
@@ -215,7 +220,7 @@ def read_growth_weights(root, name, auto):
     return saved
 
 
-def disk_growth_plan(root, xml, disks):
+def disk_growth_plan(root, xml, disks, *, fat32=False):
     targets = {}
     auto = {}
     reserved = 0
@@ -245,17 +250,21 @@ def disk_growth_plan(root, xml, disks):
             name = f"pal-growth-{key}.pending"
             saved = read_growth_weights(root, name, auto)
             if saved:
-                expected = proportional_targets(saved, budget)
+                expected = proportional_targets(saved, budget, fat32=fat32)
                 plan.checkpoint = name
                 if all(current in (saved[path], expected[path]) for path, current in auto.items()):
                     weights = saved
-            if weights is auto and budget * 512 > sum(auto.values()):
-                plan.checkpoint = name
-                plan.save_weights = (" ".join(map(str, auto.values())) + "\n").encode()
-        for path, capacity in proportional_targets(weights, budget).items():
+        shares = proportional_targets(weights, budget, fat32=fat32)
+        if len(auto) > 1 and weights is auto and sum(shares.values()) > sum(auto.values()):
+            plan.checkpoint = name
+            plan.save_weights = (" ".join(map(str, auto.values())) + "\n").encode()
+        for path, capacity in shares.items():
             if capacity > auto[path]:
                 targets[path] = capacity
     for path, capacity in targets.items():
+        if fat32:
+            require(capacity <= FAT32_GROWTH_SECTORS * 512,
+                    f"{path}: requested growth exceeds 90% of the FAT32 file limit. Use ext4 or NTFS.")
         if path.endswith(".qcow2"):
             require(capacity <= MAX_DISK_BYTES, f"{path}: QCOW2 capacity exceeds 4 TiB")
             continue
@@ -279,7 +288,7 @@ class GuestMemory:
         return self.minimum_mib
 
 
-def compile_domain(root, xml, pinned, bind_file):
+def compile_domain(root, xml, pinned, bind_file, *, fat32=False):
     """bind_file receives an open file and a host-owned destination, or does a dry run."""
     domain = fromstring(xml, forbid_dtd=True)
     require(domain.tag == "domain" and domain.attrib == {"type": "kvm"}, "expected KVM domain")
@@ -333,6 +342,9 @@ def compile_domain(root, xml, pinned, bind_file):
         driver = leaf(disk, "driver", ("name", "type"))
         fmt = driver.get("type")
         require(driver.get("name") == "qemu" and fmt in ("qcow2", "vmdk"), "expected explicitly typed QCOW2 or VMDK")
+        if fat32:
+            # A growing sparse image can hit EFBIG even with ample free space.
+            driver.set("error_policy", "stop")
         source = leaf(disk, "source", ("file",))
         relative = source.get("file", "")
         basename = relative.split("/")[-1]
@@ -371,4 +383,4 @@ def compile_domain(root, xml, pinned, bind_file):
     ET.SubElement(ET.SubElement(domain, "features"), "acpi")
     cpu = ET.SubElement(domain, "cpu", mode="custom", match="exact")
     ET.SubElement(cpu, "model", fallback="forbid").text = "qemu64"
-    return ET.tostring(domain), identity, ram, cpus, disk_growth_plan(root, xml, sizing)
+    return ET.tostring(domain), identity, ram, cpus, disk_growth_plan(root, xml, sizing, fat32=fat32)
