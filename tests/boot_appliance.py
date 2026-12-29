@@ -9,7 +9,7 @@ import tempfile
 import threading
 from xml.etree import ElementTree as ET
 
-from boot_image import MARKER, appliance_disk, boot, guest_command
+from boot_image import MARKER, PARTITION_TYPES, appliance_disk, boot, guest_command
 
 
 class Probe(BaseHTTPRequestHandler):
@@ -71,7 +71,7 @@ def main():
     parser.add_argument("iso", type=Path)
     parser.add_argument("fixture", type=Path, help="directory printed by make-test-appliance.sh")
     parser.add_argument("password_file", type=Path)
-    parser.add_argument("--filesystem", choices=("ext4", "ntfs", "fat32"), default="ext4",
+    parser.add_argument("--filesystem", choices=PARTITION_TYPES, default="ext4",
                         help="filesystem of the emulated traveling USB SSD")
     args = parser.parse_args()
     iso = args.iso.resolve(strict=True)

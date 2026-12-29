@@ -34,7 +34,7 @@ class TransientDomainTests(unittest.TestCase):
 
 
 class ApplianceSelectionTests(unittest.TestCase):
-    def test_fat32_partition_identity(self):
+    def test_fat_partition_identity(self):
         with tempfile.TemporaryDirectory() as work:
             entry = Path(work) / "usb1/block/sda/sda1"
             (entry / "holders").mkdir(parents=True)
@@ -51,7 +51,13 @@ class ApplianceSelectionTests(unittest.TestCase):
 
             self.assertEqual(probe(), dict(device="/dev/sda1", number="8:1", diskseq="12",
                                            filesystem="vfat", uuid="04AB-123C"))
-            for invalid in (dict(ID_FS_TYPE="exfat"), dict(ID_FS_VERSION="FAT16"), dict(ID_FS_VERSION="FAT12"),
+            exfat = dict(ID_FS_TYPE="exfat", ID_FS_VERSION="1.0", ID_PART_ENTRY_TYPE="0x7")
+            self.assertEqual(probe(**exfat), dict(device="/dev/sda1", number="8:1", diskseq="12",
+                                                 filesystem="exfat", uuid="04AB-123C"))
+            for invalid in (dict(ID_FS_TYPE="other"), dict(ID_FS_VERSION="FAT16"), dict(ID_FS_VERSION="FAT12"),
+                            dict(exfat, ID_FS_UUID=""), dict(exfat, ID_FS_UUID="04AB123C"),
+                            dict(exfat, ID_FS_UUID="../04AB-123C"), dict(exfat, ID_PART_ENTRY_FLAGS="0x80"),
+                            dict(exfat, ID_PART_ENTRY_TYPE="0xef"),
                             dict(ID_FS_VERSION=""), dict(ID_FS_UUID=""), dict(ID_FS_UUID="../04AB-123C"),
                             dict(ID_FS_UUID="04AB123C"), dict(ID_PART_ENTRY_FLAGS="0x80"),
                             dict(ID_PART_ENTRY_TYPE="0xef"),

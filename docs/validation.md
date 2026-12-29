@@ -2,6 +2,20 @@
 
 Builds tested before the project was renamed retain their original filenames and checksums below. For commands to test the current image, see the [Reflash guide](../README.md#test-reflash).
 
+## exFAT appliance drives
+
+On the Reflash ISO bundled with UnoLock 2.0.69.20261229 (`71211351c21590770ec130ee99eb13a1d50881c81e21b51b38b2916a0078702d`), Linux identified a hot-plugged USB partition as `exfat`, version `1.0`, volume ID `6FFB-F732`. A manual read-only mount exposed the correct XML and QCOW2. The USB rule requested no discovery service for that partition. The launcher also excluded exFAT from `appliance scan`, so the console stayed at **Waiting for an appliance drive**.
+
+The local unsigned `reflash-exfat-20261229` build has SHA-256 `2fb19e18cc1f8f594ffada328957d384935f0e5fcc28068ecff84f70813736b4`. With the same virtual USB image (SHA-256 `622f7d0acceea737c780a101f25b9fd4e906d2736fd0dccbd9acffd1b0ea0baf`), udev requested `appliance-discover@sdb1.service`. The console reported discovery and startup, and the launcher mounted the volume writable and released it on shutdown. The packaged launcher and USB rule matched the source. The ISO contained both BIOS and UEFI boot entries and passed all 292 internal file checks.
+
+[Discovery](../tests/boot_image.py) passed with exFAT USB SSDs and removable flash drives attached at power-on and after boot. Read-only scans and rejection of a wrong XML digest left the appliance media byte-identical. An uppercase XML filename was ignored. The [large-file test](../tests/boot_exfat.py) checked mount options, QEMU ownership and file permissions. On a 6 GiB virtual USB drive the guest disk grew to 5,795,374,592 bytes of virtual capacity. Offline writes grew the QCOW2 file to 4,363,059,200 bytes. After a repeat launch the test read back the expected data at offset 4 GiB. A directory with the wrong case was rejected.
+
+The [four-disk tests](../tests/boot_disk_growth.py) passed with QCOW2 and VMDK on exFAT, including fixed and proportional growth, restart after an interrupted QCOW2 resize, original guest data and repeat launches. Changing only the case of the growth checkpoint filename stopped discovery. Restoring the original name allowed the resize to finish. The ext4, NTFS and FAT32 QCOW2 regressions and all 26 unit tests passed.
+
+Under native nested KVM in WSL, QEMU reported `KVM: entry failed, hardware error 0x7` on both exFAT and an ext4 control with the same XML and QCOW2. Those runs verified detection, mounting and release only.
+
+On an emulated AMD host, [normal boot](../tests/boot_network_startup.py) detected an exFAT drive attached at the waiting prompt. The test decoded the guest QR from the display, stopped the guest and verified its unique sector write after a read-only remount. The [packaged appliance test](../tests/boot_memory.py) used the unmodified UnoLock 2.0.69.20261229 ZIP (`5544c63a1145e9efabb7cad69a7a0f677a0df2490d7cb01f2b917b35df50c22c`). Libvirt reported the UEFI guest running with 6501 MiB RAM. This test checked the XML digest and guest launch. It did not check node application readiness. All exFAT tests used virtual USB storage. Physical hardware remains untested.
+
 ## FAT32 appliance drives
 
 The Reflash ISO bundled with UnoLock 2.0.42.20261217 (`eec196464690c28ba72e17b64d9c66132d6302e0ac66064e42d72167b82caa57`) could mount a virtual FAT32 USB partition manually and read its root XML. Udev reported `vfat`, `FAT32` and `AB12-CD34`. The USB rule omitted that type and `appliance scan` returned no candidate.

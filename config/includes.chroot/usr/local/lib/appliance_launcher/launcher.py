@@ -26,10 +26,12 @@ SYS = Path("/sys/class/block")
 VIRSH = ("virsh", "-c", "qemu:///system")
 WINDOWS_CHECK = "In Windows, run chkdsk X: /f using the appliance drive's letter, then safely eject it."
 NTFS_REPAIR = Path(__file__).with_name("ntfs-repair")
+FAT_VOLUME_ID = r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}"
 FILESYSTEM_UUIDS = {
     "ext4": r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}",
     "ntfs": r"[0-9A-Fa-f]{16}",
-    "vfat": r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}",
+    "vfat": FAT_VOLUME_ID,
+    "exfat": FAT_VOLUME_ID,
 }
 
 
@@ -207,7 +209,7 @@ def mount_volume(part, volume, readonly):
         mode_error = f'{part["filesystem"]} did not mount in the requested {"read-only" if readonly else "writable"} mode.'
         filesystem = part["filesystem"]
         access = "ro" if readonly else "rw"
-        if filesystem in ("ntfs", "vfat"):
+        if filesystem in ("ntfs", "vfat", "exfat"):
             qemu = pwd.getpwnam("libvirt-qemu")
             flags += f",uid={qemu.pw_uid},gid={qemu.pw_gid},fmask=0177,dmask=0077"
         if filesystem == "ntfs":
@@ -222,7 +224,7 @@ def mount_volume(part, volume, readonly):
         else:
             if filesystem == "vfat":
                 flags += ",check=s"  # Require exact filename case, including the discovery marker.
-            elif readonly:
+            elif filesystem == "ext4" and readonly:
                 flags += ",noload"
             # The kernel retains this source name in /proc/mounts. A source
             # named /proc/self/fd/N would resolve to an unrelated drive when
@@ -272,7 +274,10 @@ def scan(automatic=False, launch=False):
                 marker = paths.volume / MARKER
                 if marker.is_symlink() or not marker.is_file():
                     continue
-                xml, digest = definition_bytes(paths.volume)
+                try:
+                    xml, digest = definition_bytes(paths.volume)
+                except FileNotFoundError:
+                    continue  # A case-insensitive lookup may have matched a different name.
                 compile_domain(paths.volume, xml, paths.pinned, lambda handle, dest: None,
                                fat32=part["filesystem"] == "vfat")
                 print(f'{part["device"]}  {part["uuid"]}  {digest}', flush=True)
@@ -396,7 +401,7 @@ def start(part, digest):
         config.write_bytes(ET.tostring(domain))
         run("virt-xml-validate", str(config), "domain")
         if fat32:
-            report("FAT32 limits each disk file to less than 4 GiB. Use ext4 or NTFS for larger files.")
+            report("FAT32 limits each disk file to less than 4 GiB. Use ext4, NTFS or exFAT for larger files.")
         grow_disks(paths.volume, growth)
         compile_domain(paths.volume, xml, paths.pinned, bind_file, fat32=fat32)
         # USB repair and growth can take time. Size the guest from current host RAM.

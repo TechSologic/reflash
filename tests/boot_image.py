@@ -15,6 +15,7 @@ import pexpect
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = "portable-appliance-launcher.xml"
+PARTITION_TYPES = {"ext4": "83", "ntfs": "7", "fat32": "c", "exfat": "7"}
 
 
 def appliance_disk(directory, name, files=None, invalid_marker=False, filesystem="ext4", extra_mib=1024,
@@ -25,7 +26,9 @@ def appliance_disk(directory, name, files=None, invalid_marker=False, filesystem
         files.mkdir()
         shutil.copyfile(ROOT / "examples" / MARKER, files / MARKER)
         subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", str(files / "system.qcow2"), "16M"], check=True)
-        if invalid_marker:
+        if invalid_marker and filesystem == "exfat":
+            (files / MARKER).rename(files / MARKER.upper())
+        elif invalid_marker:
             (files / "backup").mkdir()
             (files / MARKER).rename(files / "alternate.xml")
             shutil.copyfile(files / "alternate.xml", files / "backup" / MARKER)
@@ -39,7 +42,7 @@ def appliance_disk(directory, name, files=None, invalid_marker=False, filesystem
     image = directory / (name + ".raw")
     with image.open("xb") as disk:
         disk.truncate(size_mib * 1024**2)
-    partition_type = {"ext4": "83", "ntfs": "7", "fat32": "c"}[filesystem]
+    partition_type = PARTITION_TYPES[filesystem]
     subprocess.run(["sfdisk", "--quiet", str(image)], input=f"start=2048,type={partition_type}\n".encode(), check=True)
     if filesystem == "ext4":
         subprocess.run(["mkfs.ext4", "-q", "-F", "-U", fsid, "-b", "4096", "-E", "offset=1048576",
@@ -47,8 +50,11 @@ def appliance_disk(directory, name, files=None, invalid_marker=False, filesystem
     elif filesystem == "fat32":
         subprocess.run(["mkfs.fat", "-F", "32", "-i", secrets.token_hex(4), "--offset", "2048", image], check=True)
         subprocess.run(["mcopy", "-i", f"{image}@@1M", "-s", *sorted(files.iterdir()), "::"], check=True)
-        fsid = subprocess.check_output(["blkid", "-p", "-O", "1048576", "-o", "value", "-s", "UUID", image],
-                                       text=True).strip()
+    elif filesystem == "exfat":
+        # Populate the partition in a disposable VM without mounting it on the test host.
+        subprocess.run(["guestfish", "--rw", "--format=raw", "-a", image, "run", ":",
+                        "mkfs", "exfat", "/dev/sda1", ":", "mount", "/dev/sda1", "/", ":",
+                        "copy-in", *sorted(files.iterdir()), "/"], check=True)
     else:
         part = directory / (name + ".ntfs")
         with part.open("xb") as data:
@@ -61,11 +67,12 @@ def appliance_disk(directory, name, files=None, invalid_marker=False, filesystem
             subprocess.run(["ntfscp", "-f", str(part), str(source), "/" + source.name], check=True)
         if dirty_ntfs:
             subprocess.run(["ntfsfix", str(part)], check=True)
-        fsid = subprocess.check_output(["blkid", "-p", "-o", "value", "-s", "UUID", str(part)], text=True).strip()
         with part.open("rb") as src, image.open("r+b") as dest:
             dest.seek(1024**2)
             shutil.copyfileobj(src, dest, 4 * 1024**2)
         part.unlink()
+    fsid = subprocess.check_output(["blkid", "-p", "-O", "1048576", "-o", "value", "-s", "UUID", image],
+                                   text=True).strip()
     return image, fsid
 
 
@@ -97,10 +104,10 @@ def qmp(monitor, command, arguments):
 
 
 def boot(iso, directory, cold, external_media=None, definition=None, exercise=None, removable=False,
-         host_memory=3072, emulate_host=False):
+         host_memory=3072, emulate_host=False, decoy_filesystem="ext4"):
     external, fsid = external_media or appliance_disk(directory, "external")
     internal, internal_id = appliance_disk(directory, "internal")
-    decoy, decoy_id = appliance_disk(directory, "decoy", invalid_marker=True)
+    decoy, decoy_id = appliance_disk(directory, "decoy", invalid_marker=True, filesystem=decoy_filesystem)
     control_hash = hashlib.sha256(internal.read_bytes()).digest()
     monitor = directory / "monitor"
     host_mac = "52:54:00:16:24:35" if cold else "52:54:00:16:24:46"
@@ -171,7 +178,7 @@ def boot(iso, directory, cold, external_media=None, definition=None, exercise=No
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path)
-    parser.add_argument("--filesystem", choices=("ext4", "ntfs", "fat32"), default="ext4")
+    parser.add_argument("--filesystem", choices=PARTITION_TYPES, default="ext4")
     args = parser.parse_args()
     iso = args.iso.resolve(strict=True)
     if not iso.is_file() or "," in str(iso):
@@ -181,6 +188,7 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory(prefix="launcher-test-") as work:
                 media = appliance_disk(Path(work), "external", filesystem=args.filesystem)
                 before = hashlib.sha256(media[0].read_bytes()).digest()
-                boot(iso, Path(work), cold, media, removable=removable)
+                boot(iso, Path(work), cold, media, removable=removable,
+                     decoy_filesystem="exfat" if args.filesystem == "exfat" else "ext4")
                 assert hashlib.sha256(media[0].read_bytes()).digest() == before, "discovery changed the USB disk"
             print(("Cold" if cold else "Hot-plug") + f" {kind} discovery passed.", flush=True)

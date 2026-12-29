@@ -23,8 +23,8 @@ def key(monitor, code):
 
 
 def test(iso, directory, mode, tools_iso, emulate_host):
-    hotplug = mode in ("ntfs-recovery", "fat32")
-    filesystem = {"ntfs-recovery": "ntfs", "fat32": "fat32"}.get(mode, "ext4")
+    hotplug = mode in ("ntfs-recovery", "fat32", "exfat")
+    filesystem = {"ntfs-recovery": "ntfs", "fat32": "fat32", "exfat": "exfat"}.get(mode, "ext4")
     disk, record, payload = fixture(directory, "network-test", filesystem,
                                boot_sector(directory), dirty_ntfs=mode == "ntfs-recovery")
     monitor = directory / "monitor"
@@ -56,8 +56,10 @@ def test(iso, directory, mode, tools_iso, emulate_host):
                               'test "$(cat /sys/class/tty/tty0/active)" = tty1')
             qmp(monitor, "device_add", {"driver": "usb-storage", "drive": "ssd"})
             wait_for(vm, "virsh domid network-test >/dev/null 2>&1")
-            checks = ("FAT32 limits",) if mode == "fat32" else ("marked dirty", "dirty flag was cleared")
-            for message in ("Appliance drive found", *checks, "Starting the appliance"):
+            checks = {"fat32": ("FAT32 limits",), "ntfs-recovery": ("marked dirty", "dirty flag was cleared")}
+            if mode == "exfat":
+                guest_command(vm, "! grep -aFq 'FAT32 limits' /dev/vcs1")
+            for message in ("Appliance drive found", *checks.get(mode, ()), "Starting the appliance"):
                 guest_command(vm, f"grep -aFq '{message}' /dev/vcs1")
         if mode in ("wifi", "skip"):
             wait_for(vm, "grep -aq 'choose a Wi-Fi network' /dev/vcs3 && "
@@ -112,12 +114,13 @@ def test(iso, directory, mode, tools_iso, emulate_host):
                 time.sleep(2)
             else:
                 raise RuntimeError("guest QR did not appear on the host screen")
-            if mode == "fat32":
+            if mode in ("fat32", "exfat"):
                 # The disposable guest writes its boot record to sector 1 before showing the QR.
+                fstype = "vfat" if mode == "fat32" else "exfat"
                 digest = hashlib.sha256(record).hexdigest()
                 guest_command(vm, 'dev=/dev/block/$(findmnt -rn -o MAJ:MIN -T /run/appliance-launcher/*/volume) && '
                               'virsh destroy network-test && '
-                              'appliance maintain && mount -t vfat -o ro "$dev" /mnt && '
+                              f'appliance maintain && mount -t {fstype} -o ro "$dev" /mnt && '
                               'qemu-img dd -f qcow2 if=/mnt/system.qcow2 of=/run/record bs=512 skip=1 count=2 && '
                               f'echo "{digest}  /run/record" | sha256sum -c - && umount /mnt')
     finally:
@@ -127,7 +130,7 @@ def test(iso, directory, mode, tools_iso, emulate_host):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path)
-    parser.add_argument("mode", choices=["wired", "wifi", "skip", "no-radio", "ntfs-recovery", "fat32"])
+    parser.add_argument("mode", choices=["wired", "wifi", "skip", "no-radio", "ntfs-recovery", "fat32", "exfat"])
     parser.add_argument("--ap-tools", type=Path, help="ISO containing Debian 13 amd64 hostapd and iw .debs")
     parser.add_argument("--emulate-host", action="store_true", help="emulate AMD SVM and decode the guest QR")
     args = parser.parse_args()

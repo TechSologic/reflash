@@ -29,6 +29,15 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def open_exact(parent, name, flags):
+    # exFAT lookups fold case. Match the spelling stored in the directory,
+    # including intermediate directories, before opening relative to its fd.
+    with os.scandir(parent) as entries:
+        if not any(entry.name == name for entry in entries):
+            raise FileNotFoundError(f"Missing file or incorrect filename case: {name}")
+    return os.open(name, flags, dir_fd=parent)
+
+
 def open_regular(root, relative):
     parts = relative.split("/")
     require(1 <= len(parts) <= 8 and all(re.fullmatch(NAME, p) for p in parts),
@@ -38,11 +47,11 @@ def open_regular(root, relative):
     try:
         device = os.fstat(parent).st_dev
         for part in parts[:-1]:
-            child = os.open(part, dir_flags, dir_fd=parent)
+            child = open_exact(parent, part, dir_flags)
             os.close(parent)
             parent = child
             require(os.fstat(parent).st_dev == device, "unexpected nested mount")
-        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        fd = open_exact(parent, parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     finally:
         os.close(parent)
     handle = os.fdopen(fd, "rb")
@@ -209,6 +218,8 @@ def read_growth_weights(root, name, auto):
         with open_regular(root, name) as handle:
             record = handle.read(257)
     except FileNotFoundError:
+        # Never replace an existing checkpoint under a different spelling.
+        require(not (root / name).exists(), f"incorrect disk growth checkpoint name: {name}")
         return {}
     entries = record.split()
     require(len(record) <= 256 and len(entries) == len(auto) and
@@ -264,7 +275,7 @@ def disk_growth_plan(root, xml, disks, *, fat32=False):
     for path, capacity in targets.items():
         if fat32:
             require(capacity <= FAT32_GROWTH_SECTORS * 512,
-                    f"{path}: requested growth exceeds 90% of the FAT32 file limit. Use ext4 or NTFS.")
+                    f"{path}: requested growth exceeds 90% of the FAT32 file limit. Use ext4, NTFS or exFAT.")
         if path.endswith(".qcow2"):
             require(capacity <= MAX_DISK_BYTES, f"{path}: QCOW2 capacity exceeds 4 TiB")
             continue

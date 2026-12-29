@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from xml.etree import ElementTree as ET
 
-from boot_image import MARKER, ROOT, appliance_disk, boot, guest_command
+from boot_image import MARKER, PARTITION_TYPES, ROOT, appliance_disk, boot, guest_command
 
 
 def partition_hash(image):
@@ -91,6 +91,16 @@ growth.grow_disks(volume, plan)
                       f'echo {encoded} | base64 -d > /run/interrupt.py && '
                       '(python3 /run/interrupt.py; test $? = 75) && '
                       'test -s /mnt/pal-growth-*.pending && umount /mnt')
+        if filesystem == "exfat":
+            # A case-insensitive alias must not be treated as a missing checkpoint.
+            guest_command(vm, f'mount /dev/disk/by-uuid/{fsid} /mnt && '
+                          'pending=$(echo /mnt/pal-growth-*.pending) && '
+                          'mv "$pending" /mnt/temp && '
+                          'alias_name=${pending%.pending}.PENDING && mv /mnt/temp "$alias_name" && umount /mnt')
+            rejected = guest_command(vm, 'appliance scan 2>&1')
+            assert 'incorrect disk growth checkpoint name' in rejected and digest not in rejected, rejected
+            guest_command(vm, f'mount /dev/disk/by-uuid/{fsid} /mnt && '
+                          'mv "$alias_name" /mnt/temp && mv /mnt/temp "$pending" && umount /mnt')
 
     interrupted = fmt == "qcow2" or filesystem == "ext4"
     if interrupted:
@@ -122,11 +132,11 @@ growth.grow_disks(volume, plan)
         cmd('virsh destroy example-appliance && appliance maintain')
         second = cmd(f'appliance start {fsid} {digest}')
         assert "Growing " not in second, second
-        # FAT assigns new inode numbers on each mount.
-        if filesystem != "fat32":
+        # FAT32 and exFAT assign new inode numbers on each mount.
+        if filesystem not in ("fat32", "exfat"):
             cmd(f'test "$(stat -c %i "$vol"/*.{fmt})" = "$inodes"')
         cmd('virsh destroy example-appliance && appliance maintain')
-        mount = {"ntfs": "ntfs-3g -o ro", "ext4": "mount -o ro,noload", "fat32": "mount -o ro"}[filesystem]
+        mount = {"ntfs": "ntfs-3g -o ro", "ext4": "mount -o ro,noload"}.get(filesystem, "mount -o ro")
         cmd(f'{mount} /dev/disk/by-uuid/{fsid} /mnt && '
             f'qemu-io -r -f {fmt} -c "read -P 0xa3 8388096 512" -c "read -P 0 $((system-512)) 512" /mnt/system.{fmt} && '
             f'qemu-io -r -f {fmt} -c "read -P 0xb4 0 6M" /mnt/archive.{fmt} && '
@@ -139,7 +149,7 @@ growth.grow_disks(volume, plan)
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path)
-    parser.add_argument("filesystem", choices=("ext4", "ntfs", "fat32"))
+    parser.add_argument("filesystem", choices=PARTITION_TYPES)
     parser.add_argument("--format", choices=("qcow2", "vmdk"), default="qcow2")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="launcher-growth-") as work:

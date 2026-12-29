@@ -8,7 +8,7 @@ import tempfile
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
-from boot_image import MARKER, appliance_disk, boot, guest_command
+from boot_image import MARKER, PARTITION_TYPES, appliance_disk, boot, guest_command
 
 
 def check(vm, fsid, digest, *, expect_shortfall):
@@ -38,7 +38,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("iso", type=Path)
     parser.add_argument("appliance_zip", type=Path)
-    parser.add_argument("--filesystem", choices=("ext4", "ntfs", "fat32"), default="ext4")
+    parser.add_argument("--filesystem", choices=PARTITION_TYPES, default="ext4")
     parser.add_argument("--emulate-host", action="store_true", help="simulate AMD virtualization extensions")
     parser.add_argument("--host-mib", type=int, default=8192)
     parser.add_argument("--expect-shortfall", action="store_true")
